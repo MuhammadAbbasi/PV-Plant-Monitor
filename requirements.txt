@@ -1,0 +1,12 @@
+pandas
+numpy
+watchdog
+playwright
+fastapi
+uvicorn
+pyngrok
+requests
+paho-mqtt
+amqtt
+firebase-admin
+# sqlite3 — included in Python stdlib, no install needed

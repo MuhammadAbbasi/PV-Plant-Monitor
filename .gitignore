@@ -1,0 +1,268 @@
+# ============================================================================
+# SENSITIVE DATA & CREDENTIALS
+# ============================================================================
+.env
+.env.local
+.env.*.local
+config.json
+credentials.json
+secrets.json
+user_settings.json
+*.key
+*.pem
+*.p12
+*.pfx
+auth_token.txt
+.aws/
+.azure/
+.gcp/
+Interfaccia SCADA.zip
+Interfaccia SCADA/
+plant_drawings/
+export_project.ps1
+config.json.example
+
+# ============================================================================
+# GENERATED DATA FILES (Runtime Output)
+# ============================================================================
+extracted_data/
+db/*.db
+db/*.db-wal
+db/*.db-shm
+db/vcom_status.json
+db/backups/
+backup_plantmap_*/
+graphify-out/
+temp_llm_codes/
+scratch/
+tracker_testing/sync_VPN_GATEWAY_*.json
+!tracker_testing/sync_VPN_GATEWAY_sample.json
+*.xlsx
+*.xls
+*.csv
+!plant_configuration_original.csv
+user_settings*
+dashboard_data_*.json
+extraction_status.json
+errors/
+analysis.log
+monitoring.log
+watchdog.log
+*.log
+*.log.*
+logs/
+
+# ============================================================================
+# PYTHON CACHE & COMPILED FILES
+# ============================================================================
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+pip-wheel-metadata/
+share/python-wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+MANIFEST
+
+# ============================================================================
+# VIRTUAL ENVIRONMENTS
+# ============================================================================
+venv/
+ENV/
+env/
+.venv
+.virtualenv
+.env.venv
+
+# ============================================================================
+# IDE & EDITOR FILES
+# ============================================================================
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+.sublime-project
+.sublime-workspace
+*.sublime-project
+*.sublime-workspace
+.project
+.pydevproject
+.settings/
+*.code-workspace
+.ipynb_checkpoints/
+
+
+# ============================================================================
+# TEMPORARY & BACKUP FILES
+# ============================================================================
+*.tmp
+*.bak
+*.backup
+.old/
+deprecated/
+old_code/
+*~
+*.orig
+*.backup
+
+# ============================================================================
+# TEST & BUILD ARTIFACTS
+# ============================================================================
+.pytest_cache/
+.coverage
+htmlcov/
+.tox/
+.nox/
+coverage.xml
+*.cover
+.hypothesis/
+
+# ============================================================================
+# OS FILES
+# ============================================================================
+Thumbs.db
+.DS_Store
+*.swp
+.AppleDouble
+.LSOverride
+.TemporaryItems
+.Trashes
+ehthumbs.db
+
+# ============================================================================
+# BROWSER AUTOMATION & DEBUGGING
+# ============================================================================
+screenshots/
+browser_logs/
+*.trace
+*.har
+VCOM_Screenshots/
+playwright_profile/
+playwright_profile_*/
+
+# ============================================================================
+# LEGACY & ARCHIVED CODE
+# ============================================================================
+legacy/
+archives/
+
+# ============================================================================
+# LOCAL DEVELOPMENT & SCRATCH FILES
+# ============================================================================
+antigravity-skills/
+Untitled-1.txt
+tracker_testing/sync_*.json
+
+
+# ============================================================================
+# SENSITIVE PROJECT FILES
+# ============================================================================
+.claude/
+memory/
+notes/
+private_notes/
+test_credentials/
+test_data/
+
+# ============================================================================
+# NODE/FRONTEND (if applicable)
+# ============================================================================
+node_modules/
+package-lock.json
+yarn.lock
+dist/
+.next/
+
+# ============================================================================
+# DATABASE & STATE FILES
+# ============================================================================
+*.db
+*.sqlite
+*.sqlite3
+*.ldb
+*.json.backup
+state.json
+cache/
+
+# ============================================================================
+# AI & LLM ARTIFACTS
+# ============================================================================
+.gemini/
+.ollama/
+.agent/
+.agents/
+scratch/
+.graphify/
+temp_analysis_*.py
+llm_agent.log
+system_prompt_backups/
+process.md
+
+# ============================================================================
+# CLOUDFLARE TUNNEL (binaries + runtime state — installed/generated locally)
+# ============================================================================
+cloudflared.exe
+cloudflared-windows.msi
+public_url.txt
+.extraction_busy
+
+# ============================================================================
+# PERSONAL FILES (not project content)
+# ============================================================================
+Tailored_CV.docx
+Tailored_Cover_Letter.docx
+
+# Reference screenshots, not used by app code — too large for git history
+Tracker examples/
+
+# ============================================================================
+# EXPERIMENT & RESEARCH FILES
+# ============================================================================
+experiment_*/
+experiment_*.zip
+temp_llm_codes/
+
+# ============================================================================
+# AGENT & RUNTIME ARTIFACTS
+# ============================================================================
+artifacts/
+db/last_ai_audit.json
+run_monitor.pid
+_claude_check.py
+test_download_string_dc.py
+
+# Logger4000 power-limit runtime state (written by tracker_testing/receiver.py)
+db/power_limit.json
+db/power_limit.tmp
+db/plant_live.json
+
+# Multi-plant secrets & runtime state
+plants/*/settings.json
+!plants/*/config.json
+playwright_profile_plant2/
+db/plant2_bot_state.json
+.plant2_extraction_busy
+
+# Dashboard session signing key
+.session_secret
+
+# Firebase config and server key (never commit)
+configuration/firebase/
+android-app/release/
