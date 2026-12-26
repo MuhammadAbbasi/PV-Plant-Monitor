@@ -1,0 +1,126 @@
+package com.example.pvmonitor.logic
+
+import com.example.pvmonitor.data.InverterDetailDto
+import com.example.pvmonitor.data.json
+import com.example.pvmonitor.data.stringsOf
+import com.example.pvmonitor.data.trackersOf
+import java.time.LocalDateTime
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.json.JsonElement
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class DevicesTest {
+    private val now = LocalDateTime.parse("2026-12-25T13:00:00")
+
+    @Test fun trackerStates() {
+        fun state(alarm: String?, mode: String?, at: String?, actual: Double? = 100.0) =
+            trackerState(alarm, mode, actual, 100.0, at, now)
+        val fresh = "2026-12-25T12:30:00"
+        assertEquals(TrackerState.TRACKING, state("green", "AM", fresh))
+        assertEquals(TrackerState.TRACKING, state("grey", "AM", fresh, 106.0)) // exactly 6 degrees
+        assertEquals(TrackerState.TRACKING, state("green", "AM", "2026-12-25T12:00:00")) // exactly 60 min
+        assertEquals(TrackerState.TRACKING, trackerState("green", "AM", null, null, fresh, now)) // no angles, nothing to judge
+        assertEquals(TrackerState.OFFLINE, state("red", "AM", "2026-12-25T11:59:59"))
+        assertEquals(TrackerState.OFFLINE, state("green", "AM", null))
+        assertEquals(TrackerState.ALARM, state("red", "AM", fresh))
+        assertEquals(TrackerState.ALARM, state("yellow", "AM", fresh))
+        for (healthy in listOf(null, "", " ", "none", "Normal", "OK", "white", "BLUE_OK", "grey")) {
+            assertEquals(healthy, TrackerState.TRACKING, state(healthy, "AM", fresh))
+        }
+        assertEquals(TrackerState.ATTENTION, state("white", "No State", fresh))
+        assertEquals(TrackerState.ALARM, state("blue", "AM", fresh))
+        assertEquals(TrackerState.ATTENTION, state("green", "AM", fresh, 93.9))
+        assertEquals(TrackerState.ATTENTION, state("green", "WM", fresh))
+        assertEquals("Off target", trackerText(TrackerState.ATTENTION, "AM"))
+        assertEquals("Wind stow", trackerText(TrackerState.ATTENTION, "WM"))
+        assertEquals("SAM mode", trackerText(TrackerState.ATTENTION, "SAM"))
+        assertEquals("Alarm · AM", trackerText(TrackerState.ALARM, "AM"))
+    }
+
+    @Test fun trackerNumbersComeFromTheUnit() {
+        assertEquals(70, trackerNumber("NCU_01", "TCU 70", "Tracker 007"))
+        assertEquals(122, trackerNumber("NCU_02", "TCU 01", "070"))
+        assertEquals(370, trackerNumber("NCU_03", "TCU 127", null))
+        assertEquals(7, trackerNumber(null, "TCU 01", "Tracker 007"))
+        assertNull(trackerNumber(null, null, "0"))
+    }
+
+    @Test fun serverStringStatusWins() {
+        assertEquals(StringClass.ZERO, stringClass("disconnected", 0.0, 9.0))
+        assertEquals(StringClass.LOW, stringClass("under_observation", 6.0, 9.0))
+        assertEquals(StringClass.NORMAL, stringClass("normal", 7.0, 9.0)) // under the median, fine for the server
+        assertEquals(StringClass.NODATA, stringClass("offline", null, 9.0))
+        assertEquals(StringClass.RESERVE, stringClass("reserve", 0.0, 9.0))
+        assertEquals(StringClass.RESERVE, stringClass("normal", 0.0, 9.0, reserve = true))
+        assertEquals(StringClass.NODATA, stringClass("disconnected", 0.0, 9.0, commsLost = true))
+        assertEquals(StringClass.NORMAL, stringClass("normal", 0.0, 0.0)) // night
+        assertEquals(StringClass.NODATA, stringClass("something_new", 2.0, 9.0)) // unknown verdict: not guessed
+    }
+
+    @Test fun stringClassesWithoutAServerStatus() {
+        val mid = median(listOf(10.0, 10.0, 8.0, 0.0, 10.0))
+        assertEquals(10.0, mid!!, 0.0)
+        assertEquals(StringClass.NORMAL, stringClass(null, 9.0, mid)) // exactly -10 %
+        assertEquals(StringClass.NORMAL, stringClass(null, 12.0, mid))
+        assertEquals(StringClass.LOW, stringClass(null, 8.9, mid))
+        assertEquals(StringClass.ZERO, stringClass(null, 0.0, mid))
+        assertEquals(StringClass.ZERO, stringClass(null, null, mid))
+        assertNull(median(emptyList()))
+    }
+
+    @Test fun latest() {
+        assertEquals(1 to 0.0, latestValue(listOf(5.0, 0.0, null)))
+        assertNull(latestValue(listOf(null, null)))
+    }
+
+    @Test fun refetchDone() {
+        assertTrue(refetchFinished(false, "2026-12-25T13:00:01", now))
+        assertFalse(refetchFinished(true, "2026-12-25T13:00:01", now))
+        assertFalse(refetchFinished(false, "2026-12-25T12:59:00", now))
+        assertFalse(refetchFinished(false, "2026-12-25T13:00:00", now))
+        assertFalse(refetchFinished(false, null, now))
+        assertFalse(refetchFinished(false, "garbage", now))
+        // taken over: its start is unknown, so it is done when it stops
+        assertTrue(refetchFinished(false, null, null))
+        assertFalse(refetchFinished(true, "2026-12-25T13:00:01", null))
+    }
+
+    @Test fun readStatus() {
+        val day = now.toLocalDate()
+        assertEquals("13:00 · Done · 370/370", readStatusText("done", "370/370", "2026-12-25T13:00:01", day))
+        assertEquals("24 Dec 09:05 · Failed", readStatusText("failed", " ", "2026-12-24T09:05:00", day))
+        assertEquals("13:00 · No answer from the plant PC", readStatusText("expired", "Nessuna risposta", "2026-12-25T13:00:01", day))
+        assertEquals("Sent to the plant PC…", readStatusText("sent", "Inviato al PC impianto", "2026-12-25T13:00:01", day))
+        assertEquals("Reading TX2", readStatusText("running", "Reading TX2", "2026-12-25T13:00:01", day))
+        assertNull(readStatusText(null, null, null, day))
+    }
+
+    @Test fun oddServerFieldsBecomeMissing() {
+        val rows = json.decodeFromString(
+            ListSerializer(JsonElement.serializer()),
+            """[{"tracker_no":"Tracker 070","actual_angle":"n/a","target_angle":null,"mode":{},"extra":1}, 5]""",
+        )
+        val (first, second) = trackersOf(rows)
+        assertEquals(70, first.number)
+        assertEquals("70", first.historyKey)
+        assertNull(first.actual)
+        assertNull(first.target)
+        assertNull(first.mode)
+        assertNull(second.number)
+
+        val detail = json.decodeFromString(
+            InverterDetailDto.serializer(),
+            """{"production":{"comms_lost":true},"string_currents":[{"mppt":2,"input_letter":"A","current":null,"status":"offline"},
+                {"mppt":1,"input_letter":"B","current":8.5},{"mppt":1,"is_reserve":true,"current":0},null]}""",
+        )
+        val strings = stringsOf(detail)
+        assertTrue(strings.commsLost)
+        assertEquals(listOf(1, 1, 2), strings.inputs.map { it.mppt })
+        assertEquals("offline", strings.inputs.last().status)
+        assertFalse(stringsOf(InverterDetailDto()).commsLost)
+    }
+}
