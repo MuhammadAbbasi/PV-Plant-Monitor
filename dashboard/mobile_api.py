@@ -1,0 +1,740 @@
+"""
+dashboard/mobile_api.py — routes for the phone app (/api/mobile/*), both plants.
+
+Missing values are null, never 0, and `state` is "ok" only for fresh data of today.
+A plant whose data cannot be read is answered as "nodata"; it never fails the whole response.
+"""
+import asyncio
+import json
+import logging
+import threading
+from collections import Counter
+from datetime import date as Date
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Optional
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import JSONResponse
+
+from dashboard.mobile_logic import (SLOT_TIMES, TtlCache, day_slots, dedupe_alerts, heat_row, logger_source,
+                                    merge_power, minute_of, newest_slot, normalize_alert, num, plant_state,
+                                    power_limit_alerts, to_iso, unless_missing)
+from plants import plant_name
+
+logger = logging.getLogger(__name__)
+
+ROOT = Path(__file__).resolve().parent.parent
+POWER_LIMIT_FILE = ROOT / "db" / "power_limit.json"
+PLANT1_BUSY = ROOT / ".extraction_busy"         # written by vcom_monitor.py while it extracts
+REFETCH_ETA_S = {"plant1": 120, "plant2": 30}
+HEATMAP_MARGIN_MIN = 90      # calculate_sunrise is up to 1 h late in March and late October (summer time)
+MAX_ENERGY_DAYS = 62
+MAX_HISTORY = 100
+MAX_TOKEN = 4096
+LIVE_CACHE, TODAY_CACHE, ENERGY_CACHE, PAST_CACHE = TtlCache(20), TtlCache(60), TtlCache(300), TtlCache(600)
+# Plant 2: used only if its config cannot be read
+PLANTS = {
+    "plant1": {"name": plant_name("plant1", "Plant 1"), "capacity_kwp": 12625.0, "inverters": 36},
+    "plant2": {"name": plant_name("plant2", "Plant 2"), "capacity_kwp": 7295.96, "inverters": 20},
+}
+
+
+async def _auth(request: Request) -> None:
+    from dashboard.app import require_auth      # late: dashboard.app imports this module
+    require_auth(request)
+
+
+router = APIRouter(prefix="/api/mobile", tags=["mobile"], dependencies=[Depends(_auth)])
+
+
+# ── helpers ──────────────────────────────────────────────────────────────────
+def _reply(body: dict) -> JSONResponse:
+    return JSONResponse({"generated_at": _now_iso(), **body}, headers={"Cache-Control": "no-store"})
+
+
+def _now_iso() -> str:
+    return datetime.now().isoformat(timespec="seconds")
+
+
+class _Degraded(Exception):
+    """Carries an answer built while a source could not be read: sent to the clients, never cached."""
+
+
+_request = threading.local()
+
+
+def _cached(cache: TtlCache, key: tuple, fn, *args) -> dict:
+    """fn(*args) through the cache. generated_at is the time of the reading, not of the cached reply."""
+    def compute() -> dict:
+        _request.degraded = False
+        body = {**fn(*args), "generated_at": _now_iso()}
+        if _request.degraded:
+            raise _Degraded(body)
+        return body
+    try:
+        return cache.get_or_compute(key, compute)
+    except _Degraded as e:
+        return e.args[0]
+
+
+def _cached_day(route: str, fn, plant: Optional[str], value: Optional[str]) -> dict:
+    pid, day = _plant_id(plant), _day(value).isoformat()
+    return _cached(PAST_CACHE if day < _today() else TODAY_CACHE, (route, pid, day), fn, pid, day)
+
+
+def _plant_id(plant: Optional[str]) -> str:
+    if plant not in PLANTS:
+        raise HTTPException(status_code=400, detail="Unknown plant")
+    return plant
+
+
+def _day(value: Optional[str]) -> Date:
+    if value is None:
+        return Date.today()
+    try:
+        return Date.fromisoformat(value)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid date, expected YYYY-MM-DD")
+
+
+def _today() -> str:
+    return Date.today().isoformat()
+
+
+def _try(what: str, default, fn, *args):
+    """fn(*args), or default with a log line: one unreadable source must not fail the response."""
+    try:
+        return fn(*args)
+    except Exception as e:
+        logger.warning(f"[MOBILE] {what}: {type(e).__name__}: {e}")
+        _request.degraded = True
+        return default
+
+
+def _round(value: Optional[float], digits: int = 1) -> Optional[float]:
+    return None if value is None else round(value, digits)
+
+
+def _int(value) -> Optional[int]:
+    value = num(value)
+    return None if value is None else int(value)
+
+
+def _age_s(iso: Optional[str]) -> Optional[int]:
+    return None if iso is None else max(0, int((datetime.now() - datetime.fromisoformat(iso)).total_seconds()))
+
+
+def _sun(day: str) -> tuple:
+    """(sunrise, sunset) as H.MM numbers. ponytail: one sun table for both plants (both in the same region)."""
+    from processor_watchdog_final import calculate_sunrise
+    return calculate_sunrise(day)
+
+
+def _hhmm(ora) -> Optional[str]:
+    from processor_watchdog_final import format_ora
+    text = format_ora(ora)
+    return None if text == "Unknown" else text
+
+
+def _is_daylight() -> bool:
+    sunrise, sunset = _sun(_today())
+    now = datetime.now()
+    return bool(sunrise <= now.hour + now.minute / 100 <= sunset)
+
+
+def _has_ac(inverters) -> bool:
+    """True if at least one inverter of a snapshot reports an AC power."""
+    return any(num(i.get("ac_v")) is not None for i in (inverters or {}).values() if isinstance(i, dict))
+
+
+def _capacity(pid: str) -> float:
+    if pid == "plant2":
+        return float(_plant2_config()["capacity_kwp"])
+    return PLANTS[pid]["capacity_kwp"]
+
+
+def _plant2_config() -> dict:
+    def load() -> dict:
+        from plants.plant2.db import load_config
+        return load_config()
+    cfg = {**PLANTS["plant2"], **_try("plant2 config", {}, load)}
+    return {**cfg, "name": plant_name("plant2", cfg["name"])}
+
+
+# ── snapshots ────────────────────────────────────────────────────────────────
+def _snapshot(pid: str) -> tuple[dict, Optional[str]]:
+    """(latest snapshot, its date). The date can be older than today.
+    Raises without a snapshot: "nothing known" must not read as "no alerts"."""
+    if pid == "plant2":
+        from plants.plant2.db import load_snapshot
+        snap = load_snapshot(_today()) or load_snapshot(None)
+        if not snap:
+            raise LookupError("no snapshot")
+        return snap, snap.get("date")
+    from db.db_manager import get_latest_snapshot_date, load_latest_valid_snapshot
+    # The snapshot has no date field. load_latest_valid_snapshot only falls back to another day when the
+    # latest date is not today; reading the date first can only err towards "not today".
+    latest = get_latest_snapshot_date()
+    snap = load_latest_valid_snapshot(_today())
+    if not snap:
+        raise LookupError("no snapshot")
+    return snap, latest
+
+
+def _alerts(pid: str, snap: dict, day: Optional[str]) -> tuple[list[dict], list[dict]]:
+    origin = "watchdog" if pid == "plant1" else "plant2"
+    active = [normalize_alert(a, pid, origin, day) for a in snap.get("active_anomalies") or []]
+    history = [normalize_alert(a, pid, origin, day) for a in snap.get("historical_trail") or []]
+    return active, history
+
+
+def _limit_alerts(pid: str) -> tuple[list[dict], list[dict]]:
+    """Power-limit alerts (Plant 1 only). They come from their own file and do not need a snapshot."""
+    if pid != "plant1" or not POWER_LIMIT_FILE.exists():
+        return [], []
+    return _try("power_limit.json", ([], []),
+                lambda: power_limit_alerts(json.loads(POWER_LIMIT_FILE.read_text(encoding="utf-8"))))
+
+
+# ── /plants ──────────────────────────────────────────────────────────────────
+def _empty_plant(pid: str) -> dict:
+    p = PLANTS[pid]
+    return {"id": pid, "name": p["name"], "capacity_kwp": p["capacity_kwp"], "power_kw": None,
+            "energy_today_kwh": None, "poa_wm2": None, "pr": None, "inverters_online": None,
+            "inverters_total": p["inverters"], "alerts": None, "data_time": None, "age_s": None,
+            "state": "nodata", "source": "none", "logger_since": None, "sky_variable": False}
+
+
+def _reporting(snap: dict) -> list[dict]:
+    """Plant 1 inverters with an AC power in the snapshot."""
+    return [i for i in (snap.get("inverter_health") or {}).values()
+            if isinstance(i, dict) and num(i.get("ac_v")) is not None]
+
+
+def _reading_time(pid: str, snap: dict) -> Optional[str]:
+    """'HH:MM' of the readings behind power_kw. Not last_sync / updated_at: those say when the analysis ran."""
+    if pid == "plant1":
+        return max((i["data_time"] for i in _reporting(snap) if minute_of(i.get("data_time")) is not None), default=None)
+    newest = newest_slot(_plant2_power(snap))
+    return (snap.get("macro_health") or {}).get("latest_time") if newest is None else SLOT_TIMES[newest]
+
+
+def _filled(day: str) -> dict:
+    from db import logger_fill
+    return logger_fill.filled_minutes(day)
+
+
+def _recent_poa(minute: Optional[int]) -> Optional[float]:
+    """Newest POA in today's irradiance table, for when the snapshot carries none (seen live: the card had
+    no POA while the chart did). None when that value is more than 30 minutes older than the reading."""
+    columns = _plant1_columns("irraggiamento", _today())
+    series = next((v for c, v in columns.items() if "POA" in c and newest_slot(v) is not None), None)
+    if series is None or minute is None:
+        return None
+    slot = newest_slot(series)
+    return _round(series[slot]) if 0 <= minute // 5 - slot <= 6 else None
+
+
+def _plant1_live(snap: dict) -> dict:
+    mh, reporting = snap.get("macro_health") or {}, _reporting(snap)
+    has_ac = bool(reporting)
+    mw, mwh = unless_missing(mh.get("total_ac_power_mw"), has_ac), unless_missing(mh.get("total_energy_mwh"), has_ac)
+    pr = num(mh.get("avg_pr"))                                             # percent; 0 = no inverter has a PR
+    has_poa = any("POA" in k for k in snap.get("sensor_data") or {})       # macro_health.poa is 0 without a sensor
+    # power_kw sums potenza_ac, whose empty cells are filled from the Logger4000
+    minute = minute_of(_reading_time("plant1", snap))
+    source, since = logger_source(_try("logger provenance", {}, _filled, _today()), minute, len(reporting))
+    return {
+        "power_kw": None if mw is None else round(mw * 1000, 1),
+        "energy_today_kwh": None if mwh is None else round(mwh * 1000, 1),
+        "poa_wm2": _round(num(mh.get("poa"))) if has_poa else _try("plant1 POA", None, _recent_poa, minute),
+        "pr": round(pr / 100, 3) if pr else None,
+        "inverters_online": _int(mh.get("online")) if has_ac else None,
+        "source": source,
+        "logger_since": since,
+        "sky_variable": bool(mh.get("sky_variable")),      # passing clouds: PR / below-median alarms on hold
+    }
+
+
+def _plant2_live(snap: dict) -> dict:
+    mh, power = snap.get("macro_health") or {}, _plant2_power(snap)
+    newest = newest_slot(power)         # the irradiance can arrive one slot before the power
+    return {
+        "power_kw": None if newest is None else power[newest],
+        "energy_today_kwh": _round(unless_missing(mh.get("daily_energy_kwh"), newest is not None)),
+        "poa_wm2": _round(num(mh.get("poa_wm2"))),
+        "inverters_online": _int(mh.get("online")) if _has_ac(snap.get("inverters")) else None,
+        "source": "none" if newest is None else "vcom",
+    }
+
+
+def _plant(pid: str) -> dict:
+    out = _empty_plant(pid)
+    snap, day = _snapshot(pid)
+    if pid == "plant2":
+        cfg = _plant2_config()
+        out.update(name=cfg["name"], capacity_kwp=float(cfg["capacity_kwp"]),
+                   inverters_total=int(cfg.get("total_inverters") or cfg["inverters"]))
+    else:
+        out["inverters_total"] = _int((snap.get("macro_health") or {}).get("total_inverters")) or out["inverters_total"]
+    out["data_time"] = to_iso(_reading_time(pid, snap), day)
+    out["age_s"] = _age_s(out["data_time"])
+
+    active, _ = dedupe_alerts(_alerts(pid, snap, day)[0] + _limit_alerts(pid)[0], [])
+    out["alerts"] = {s: sum(a["severity"] == s for a in active) for s in ("red", "yellow", "grey")}
+
+    if day != _today():
+        return out                      # values of an older day are never shown as current
+    live = (_plant1_live if pid == "plant1" else _plant2_live)(snap)
+    age = None if live["power_kw"] is None else out["age_s"]
+    return {**out, **live, "state": plant_state(age, _is_daylight(), True)}
+
+
+def _plants() -> dict:
+    return {"plants": [_try(f"plant {pid}", None, _plant, pid) or _empty_plant(pid) for pid in PLANTS]}
+
+
+@router.get("/plants")
+async def get_plants():
+    return _reply(await asyncio.to_thread(_cached, LIVE_CACHE, ("plants", _today()), _plants))
+
+
+# ── /alerts ──────────────────────────────────────────────────────────────────
+def _all_alerts(plants: list[str]) -> dict:
+    read = [r for pid in plants if (r := _try(f"alerts {pid}", None, lambda: _alerts(pid, *_snapshot(pid))))]
+    limits = [_limit_alerts(pid) for pid in plants]
+    active = [a for act, _ in read + limits for a in act]
+    if not read and not active:         # an empty list would read as "all OK"
+        raise HTTPException(status_code=503, detail="Alerts unavailable")
+    history = [a for _, h in read + limits for a in h]
+    history.sort(key=lambda a: (a["recovery_time"] or a["trip_time"] or "", a["trip_time"] or ""), reverse=True)
+    active, history = dedupe_alerts(active, history)
+    return {"active": active, "history": history[:MAX_HISTORY]}
+
+
+@router.get("/alerts")
+async def get_alerts(plant: Optional[str] = None):
+    plants = list(PLANTS) if plant is None else [_plant_id(plant)]
+    return _reply(await asyncio.to_thread(_cached, LIVE_CACHE, ("alerts", *plants), _all_alerts, plants))
+
+
+# ── /chart ───────────────────────────────────────────────────────────────────
+def _plant1_power(day: str) -> tuple[list, str]:
+    """(288 kW values, source string): VCOM plant meter, gaps from the Logger4000."""
+    from db.db_manager import get_active_power_history
+    data = get_active_power_history("plant", day, day)
+    if data.get("error"):
+        raise RuntimeError(data["error"])
+    times = [t[11:16] for t in data["timestamps"]]
+
+    def series(prefix: str) -> list:    # by unit too: "Logger4000 inverter diverso [%]" is a limit, not a power
+        values = next((s["data"] for s in data["series"] if s["name"].startswith(prefix) and s.get("unit") == "kW"), [])
+        return day_slots(times, values)
+
+    return merge_power(series("Impianto"), series("Logger4000"))
+
+
+def _wide(table: str, day: str):
+    """One day of a wide table, or None. None also hides a database error: only a day that really has
+    no rows may be cached. The probe raises on that error, and the caller's _try marks it."""
+    from db.db_manager import _load_wide_metric, get_data_conn
+    df = _load_wide_metric(table, day)
+    if df is None and get_data_conn().execute(f'SELECT 1 FROM "{table}" WHERE _date = ? LIMIT 1', (day,)).fetchone():
+        _request.degraded = True            # rows are there, so the read failed
+    return df
+
+
+def _plant1_columns(table: str, day: str) -> dict[str, list]:
+    """{column: 288 slots}. Reads the table itself: get_metric_history turns missing values into 0,
+    and load_metric caches past days for the life of the process."""
+    df = _wide(table, day)
+    if df is None or "Ora" not in df.columns:
+        return {}
+    oras = df["Ora"].tolist()
+    return {c: day_slots(oras, df[c].tolist()) for c in df.columns if table in c.lower()}
+
+
+def _plant2_metered(day: str) -> set[str]:
+    """Times at which the plant meter itself gave a reading, 0 included (the analyzer's own test for it)."""
+    from plants.plant2.analyzer import _find_col
+    from plants.plant2.db import get_metric_table
+    return {ora for ora, row in get_metric_table(day, "Potenza attiva").items()
+            if _find_col(row, "potenza", "[kw]") is not None}
+
+
+def _plant2_power(snap: dict) -> list:
+    """intraday.plant_kw is 0 both for a meter reading of 0 and where only the irradiance arrived.
+    With no inverter value either, the meter table tells the outage from the missing data."""
+    intraday = snap.get("intraday") or {}
+    ora, kw = intraday.get("ora") or [], intraday.get("plant_kw") or []
+    inv = intraday.get("inv_sum_kw") or [None] * len(kw)
+    metered = set()
+    if any(i is None and num(k) == 0 for k, i in zip(kw, inv)):
+        metered = _try("plant2 plant meter", set(), _plant2_metered, snap.get("date"))
+    return day_slots(ora, [unless_missing(k, i is not None or o in metered) for o, k, i in zip(ora, kw, inv)])
+
+
+def _plant2_poa(snap: dict) -> list:
+    intraday = snap.get("intraday") or {}
+    return day_slots(intraday.get("ora") or [], intraday.get("poa_wm2") or [])
+
+
+def _plant2_day(day: str) -> dict:
+    from plants.plant2.db import load_snapshot
+    return load_snapshot(day) or {}
+
+
+def _day_state(newest: Optional[int], day: str) -> str:
+    """State of a day whose newest value is in 5-minute slot `newest`."""
+    if newest is None:
+        return "nodata"
+    if day != _today():
+        return "ok"
+    return plant_state(_age_s(to_iso(SLOT_TIMES[newest], day)), _try("daylight", True, _is_daylight), True)
+
+
+def _chart(pid: str, day: str) -> dict:
+    empty = [None] * 288
+    if pid == "plant1":
+        power, source = _try("plant1 chart", (empty, "-" * 288), _plant1_power, day)
+        columns = _try("plant1 irradiance", {}, _plant1_columns, "irraggiamento", day)
+        poa = next((v for c, v in columns.items() if "POA" in c and newest_slot(v) is not None), empty)
+    else:
+        snap = _try("plant2 chart", {}, _plant2_day, day)
+        power, poa = _try("plant2 chart", (empty, empty), lambda: (_plant2_power(snap), _plant2_poa(snap)))
+        source = "".join("-" if v is None else "v" for v in power)
+
+    newest = newest_slot(power)
+    sunrise, sunset = _try("sun", (None, None), lambda: tuple(_hhmm(x) for x in _sun(day)))
+    return {"plant": pid, "date": day, "capacity_kwp": _capacity(pid), "time": SLOT_TIMES,
+            "power_kw": power, "poa_wm2": poa, "source": source,
+            "energy_kwh": None if newest is None else round(sum(v for v in power if v is not None) * 5 / 60, 1),
+            "sunrise": sunrise, "sunset": sunset, "state": _day_state(newest, day)}
+
+
+@router.get("/chart")
+async def get_chart(plant: Optional[str] = None, date: Optional[str] = None):
+    return _reply(await asyncio.to_thread(_cached_day, "chart", _chart, plant, date))
+
+
+# ── /heatmap ─────────────────────────────────────────────────────────────────
+def _plant1_strings() -> dict[str, int]:
+    """{"TX1-01": number of strings} from the surveyed layout (its ids are "TX1-INV01")."""
+    from db.surveyed_map_helpers import load_surveyed_layout
+    return dict(Counter(s["inverter"].replace("-INV", "-") for s in load_surveyed_layout()["strings"]))
+
+
+def _inverters(pid: str) -> list[dict]:
+    """[{id, kwp}]. Plant 1's layout has no kWp, only strings: each inverter's share of all strings."""
+    if pid == "plant2":
+        cfg = _plant2_config()
+        found = [i for tx in cfg.get("transformers") or [] for i in tx.get("inverters") or []]
+        ids, kwp = [i["id"] for i in found], {i["id"]: num(i.get("dc_kwp")) for i in found}
+    else:
+        from db.db_manager import get_available_inverters
+        ids = get_available_inverters()
+        strings = _try("plant1 layout", {}, _plant1_strings)
+        total = sum(strings.values())
+        # all or none: a partial layout would give wrong shares; then every inverter gets the equal one
+        kwp = {i: round(_capacity(pid) * strings[i] / total, 2) for i in ids} if set(strings) == set(ids) else {}
+    return [{"id": i, "kwp": kwp.get(i) or round(_capacity(pid) / len(ids), 1)} for i in ids]
+
+
+def _plant1_minutes(day: str) -> dict[str, tuple[dict, set]]:
+    """{inverter: ({minute: kW}, minutes from the Logger4000)}. Not load_metric: see _plant1_columns."""
+    from db.logger_fill import FILL_TAG
+    df, prefix = _wide("potenza_ac", day), "Potenza AC (INV "
+    if df is None or "Ora" not in df.columns:
+        return {}
+    minutes = [minute_of(o) for o in df["Ora"].tolist()]
+    fetched = df["Timestamp Fetch"].tolist() if "Timestamp Fetch" in df.columns else []
+    created = {m for m, tag in zip(minutes, fetched) if tag == FILL_TAG}    # whole row written by the logger
+    filled = _try("logger provenance", {}, _filled, day)
+    out = {}
+    for c in df.columns:
+        if c.startswith(prefix) and ")" in c:
+            inv = c[len(prefix):c.index(")")]
+            watts = {m: w for m, v in zip(minutes, df[c].tolist()) if m is not None and (w := num(v)) is not None}
+            out[inv] = {m: w / 1000 for m, w in watts.items()}, created | filled.get(inv, set())
+    return out
+
+
+def _plant2_minutes(day: str) -> dict[str, tuple[dict, set]]:
+    """As _plant1_minutes. Already 5-minute kW, VCOM only."""
+    from plants.plant2.db import get_metric_table
+    out = {}
+    for ora, row in get_metric_table(day, "Potenza AC").items():
+        if (minute := minute_of(ora)) is not None:
+            for inv, kw in row.items():
+                out.setdefault(inv, ({}, set()))[0][minute] = num(kw)
+    return out
+
+
+def _heatmap(pid: str, day: str) -> dict:
+    inverters = _try(f"{pid} inverters", [], _inverters, pid)
+    cells = _try(f"{pid} heatmap", {}, _plant1_minutes if pid == "plant1" else _plant2_minutes, day)
+    sunrise, sunset = (minute_of(x) for x in _try("sun", (6.30, 19.30), _sun, day))
+    window = range(max(0, sunrise - HEATMAP_MARGIN_MIN) // 5, min(1439, sunset + HEATMAP_MARGIN_MIN) // 5 + 1)
+    daylight = range(sunrise // 5, sunset // 5 + 1)
+    values = [(m // 5, kw) for i in inverters for m, kw in cells.get(i["id"], ({}, set()))[0].items() if kw is not None]
+    producing, reported = {s for s, kw in values if kw > 0 and s in window}, {s for s, _ in values if s in daylight}
+    if producing:           # night zeros are trimmed; daylight zeros stay, or an outage would drop off the end
+        used = producing | reported
+        slots = list(range(min(used), max(used) + 1))
+    else:                   # down all day: the whole daylight window
+        used, slots = reported, list(daylight) if reported else []
+    rows = {i["id"]: heat_row(*cells.get(i["id"], ({}, set())), slots) for i in inverters}
+    return {"plant": pid, "date": day, "time": [SLOT_TIMES[s] for s in slots], "inverters": inverters,
+            "kw": {inv: kw for inv, (kw, _) in rows.items()},
+            "source": {inv: source for inv, (_, source) in rows.items()},
+            "state": _day_state(max(used, default=None), day)}
+
+
+@router.get("/heatmap")
+async def get_heatmap(plant: Optional[str] = None, date: Optional[str] = None):
+    return _reply(await asyncio.to_thread(_cached_day, "heatmap", _heatmap, plant, date))
+
+
+# ── /energy ──────────────────────────────────────────────────────────────────
+def _day_energy(pid: str, day: str) -> Optional[float]:
+    if pid == "plant2":
+        snap = _plant2_day(day)
+        kwh, inverters = num((snap.get("macro_health") or {}).get("daily_energy_kwh")), snap.get("inverters")
+    else:
+        from db.db_manager import load_latest_snapshot
+        snap = load_latest_snapshot(day) or {}
+        mwh, inverters = num((snap.get("macro_health") or {}).get("total_energy_mwh")), snap.get("inverter_health")
+        kwh = None if mwh is None else mwh * 1000
+    return _round(unless_missing(kwh, _has_ac(inverters)))
+
+
+def _energy(pid: str, days: list[str]) -> dict:
+    return {"plant": pid, "days": [
+        {"date": d, "energy_kwh": _try(f"{pid} energy {d}", None, _day_energy, pid, d)} for d in days]}
+
+
+@router.get("/energy")
+async def get_energy(plant: Optional[str] = None, start: Optional[str] = None, end: Optional[str] = None):
+    pid = _plant_id(plant)
+    if start is None or end is None:
+        raise HTTPException(status_code=400, detail="start and end are required")
+    first, last = _day(start), _day(end)
+    count = (last - first).days + 1
+    if not 1 <= count <= MAX_ENERGY_DAYS:
+        raise HTTPException(status_code=400, detail=f"Range must be 1 to {MAX_ENERGY_DAYS} days")
+    days = [(first + timedelta(days=i)).isoformat() for i in range(count)]
+    return _reply(await asyncio.to_thread(_cached, ENERGY_CACHE, ("energy", pid, days[0], days[-1]), _energy, pid, days))
+
+
+# ── /sensors ─────────────────────────────────────────────────────────────────
+def _channel(column: str) -> str:
+    """'Irraggiamento (JB1_POA-1) [W/m²]' -> 'JB1_POA-1'"""
+    return column.partition("(")[2].partition(")")[0].strip() or column
+
+
+def _plant2_sensors(day: str) -> dict[str, list]:
+    from plants.plant2.db import get_metric_table
+    table = get_metric_table(day, "Irraggiamento")
+    names = sorted({c for row in table.values() for c in row})
+    return {n: day_slots(list(table), [row.get(n) for row in table.values()]) for n in names}
+
+
+def _sensors(pid: str, day: str) -> dict:
+    if pid == "plant1":
+        irradiance = {_channel(c): v for c, v in
+                      _try("plant1 irradiance", {}, _plant1_columns, "irraggiamento", day).items()}
+        temperature = {_channel(c): v for c, v in
+                       _try("plant1 temperature", {}, _plant1_columns, "temperatura", day).items() if "(INV " not in c}
+    else:
+        irradiance = _try("plant2 sensors", {}, _plant2_sensors, day)
+        poa = _try("plant2 POA", [], lambda: _plant2_poa(_plant2_day(day)))
+        if newest_slot(poa) is not None:
+            irradiance = {"POA": poa, **irradiance}
+        temperature = {}
+    return {"plant": pid, "date": day, "time": SLOT_TIMES, "series": [
+        {"name": name, "unit": unit, "values": values}
+        for unit, group in (("W/m²", irradiance), ("°C", temperature)) for name, values in group.items()]}
+
+
+@router.get("/sensors")
+async def get_sensors(plant: Optional[str] = None, date: Optional[str] = None):
+    return _reply(await asyncio.to_thread(_cached_day, "sensors", _sensors, plant, date))
+
+
+# ── /strings ─────────────────────────────────────────────────────────────────
+STRING_FIELDS = ("mppt", "input_letter", "current", "status", "is_reserve", "ratio", "inverter_avg")
+
+
+def _strings(pid: str, day: str) -> dict:
+    """Every string input of the plant at its newest reading, with the verdict the web map shows. Plant 1 only."""
+    if pid != "plant1":
+        return {"plant": pid, "date": day, "time": None, "inverters": {}}
+    from db.db_manager import get_latest_string_telemetry
+    t = get_latest_string_telemetry(day)
+    return {"plant": pid, "date": day, "time": t.get("latest_ora") or None,
+            "inverters": {inv: [{k: s.get(k) for k in STRING_FIELDS} for s in rows]
+                          for inv, rows in (t.get("inverters") or {}).items()}}
+
+
+@router.get("/strings")
+async def get_strings(plant: Optional[str] = None, date: Optional[str] = None):
+    return _reply(await asyncio.to_thread(_cached_day, "strings", _strings, plant, date))
+
+
+# ── /refetch (on-demand VCOM extraction) ─────────────────────────────────────
+@router.post("/refetch")
+async def start_refetch(request: Request, plant: Optional[str] = None):
+    """Runs the web dashboard's own trigger routes. Both answer 400 when an extraction is already running."""
+    pid = _plant_id(plant)
+    try:
+        if pid == "plant1":
+            from dashboard.app import trigger_extraction
+            response = await trigger_extraction(None)
+        else:
+            from dashboard.plant2_routes import api_plant2_extract
+            response = await api_plant2_extract(request, date=None)    # its default is a Query object, not None
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.warning(f"[MOBILE] refetch {pid}: {type(e).__name__}: {e}")
+        raise HTTPException(status_code=503, detail="Extraction could not be started")
+    busy = response.status_code == 400
+    return _reply({"started": not busy, "busy": busy, "eta_s": REFETCH_ETA_S[pid]})
+
+
+_refetch_seen: dict[str, tuple] = {}     # plant -> (last sync, extracting) of the previous GET
+
+
+def _refetch_status(pid: str) -> dict:
+    def last_sync() -> Optional[str]:
+        if pid == "plant1":
+            # not macro_health.last_sync: the analysis also runs on Logger4000 readings
+            from db.db_manager import get_extraction_status
+            return max((s["timestamp"] for s in get_extraction_status(_today()).values()
+                        if s["status"] == "success" and s["timestamp"]), default=None)
+        from plants.plant2.db import get_last_sync_timestamp
+        return get_last_sync_timestamp()
+
+    if pid == "plant1":
+        busy = PLANT1_BUSY
+    else:
+        from dashboard.plant2_routes import BUSY_FLAG as busy
+    extracting = busy.exists()          # before last_sync: "finished" must never come with an older time
+    synced = to_iso(_try(f"{pid} last sync", None, last_sync))
+    if _refetch_seen.get(pid) != (synced, extracting):      # new data: the phone refreshes right after this
+        _refetch_seen[pid] = synced, extracting
+        LIVE_CACHE.clear()
+        TODAY_CACHE.clear()
+    return {"is_extracting": extracting, "last_sync": synced}
+
+
+@router.get("/refetch")
+async def get_refetch(plant: Optional[str] = None):
+    return _reply(await asyncio.to_thread(_refetch_status, _plant_id(plant)))
+
+
+# ── /read (ask the Plant 1 plant PC for a reading now; db/remote_commands.py) ──
+READS = {"tracker": "tracker_read_now", "logger": "logger_read_now"}
+AGENT_ONLINE_S = 180        # same limit as the web dashboard (remote_commands.js)
+
+
+def _reads() -> dict:
+    from db import remote_commands
+    state = remote_commands.status(50)
+    agent = state["agent"]
+    online = agent.get("status") == "online" and bool(agent.get("received")) and \
+        (datetime.now() - datetime.fromisoformat(agent["received"])).total_seconds() < AGENT_ONLINE_S
+    newest = {}
+    for c in state["commands"]:                 # newest first
+        newest.setdefault(c["action"], {k: c[k] for k in ("status", "message", "updated")})
+    return {"agent_online": online, **{source: newest.get(action) for source, action in READS.items()}}
+
+
+@router.get("/read")
+async def get_reads():
+    return _reply(await asyncio.to_thread(_reads))
+
+
+@router.post("/read")
+async def start_read(source: Optional[str] = None):
+    """Only the two 'read now' commands: the correction commands stay on the web dashboard."""
+    if source not in READS:
+        raise HTTPException(status_code=400, detail="Unknown source")
+    from db import remote_commands
+    try:
+        await asyncio.to_thread(remote_commands.send, READS[source], {}, "app")
+    except ValueError:
+        pass                                    # the same read is already running: its state is the answer
+    except Exception as e:                      # no key file, broker down
+        logger.warning(f"[MOBILE] read {source}: {type(e).__name__}: {e}")
+        raise HTTPException(status_code=503, detail="The command could not be sent")
+    return _reply(await asyncio.to_thread(_reads))
+
+
+# ── /app (in-app update) ─────────────────────────────────────────────────────
+APK_DIR = ROOT / "android-app" / "release"
+
+
+def latest_apk(folder: Path = None) -> Optional[tuple[Path, str, int]]:
+    """(file, version name, version code) of the newest release, from names like PV-Monitor-1.1.0-2.apk.
+    ponytail: the version is read from the file name (release.ps1 writes it), not from inside the APK."""
+    import re
+    found = []
+    for path in (folder or APK_DIR).glob("*.apk"):
+        m = re.fullmatch(r".+-(\d+(?:\.\d+)*)-(\d+)\.apk", path.name)
+        if m:
+            found.append((int(m.group(2)), m.group(1), path))
+    if not found:
+        return None
+    code, name, path = max(found)
+    return path, name, code
+
+
+@router.get("/app")
+async def get_app():
+    apk = latest_apk()
+    if not apk:
+        return {"version_code": None, "version_name": None, "size": None}
+    return {"version_code": apk[2], "version_name": apk[1], "size": apk[0].stat().st_size}
+
+
+@router.get("/app/apk")
+async def get_app_apk():
+    from fastapi.responses import FileResponse
+    apk = latest_apk()
+    if not apk:
+        raise HTTPException(status_code=404, detail="No release on the server")
+    return FileResponse(apk[0], media_type="application/vnd.android.package-archive", filename=apk[0].name)
+
+
+# ── /devices (push tokens) ───────────────────────────────────────────────────
+async def _device(request: Request, action: str) -> JSONResponse:
+    try:
+        body = await request.json()
+    except Exception:
+        body = None
+    token = body.get("token") if isinstance(body, dict) else None
+    if not isinstance(token, str) or not token.strip() or len(token) > MAX_TOKEN:
+        raise HTTPException(status_code=400, detail="Invalid token")
+
+    def run() -> None:
+        import push
+        getattr(push, action)(token.strip())
+
+    try:
+        await asyncio.to_thread(run)
+    except Exception as e:              # type only: never log the token
+        logger.warning(f"[MOBILE] {action}: {type(e).__name__}")
+        raise HTTPException(status_code=503, detail="Push notifications unavailable")
+    return _reply({"ok": True})
+
+
+@router.post("/devices")
+async def add_device(request: Request):
+    return await _device(request, "register_device")
+
+
+@router.delete("/devices")
+async def remove_device(request: Request):
+    return await _device(request, "unregister_device")

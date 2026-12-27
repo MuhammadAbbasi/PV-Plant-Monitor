@@ -1,0 +1,383 @@
+"""Pure functions for the mobile API. Standard library only."""
+import copy
+import ipaddress
+import json
+import math
+import os
+import re
+import threading
+import time
+from concurrent.futures import Future
+from datetime import datetime
+from pathlib import Path
+
+MASK = "***"
+_SECRET_KEYS = ("token", "password", "secret", "api_key")
+_SEVERITY_RANK = {"red": 0, "yellow": 1, "grey": 2}
+
+
+def plant_state(age_s: int | None, is_daylight: bool, has_data_today: bool, stale_after_s: int = 2700) -> str:
+    if not has_data_today:
+        return "nodata"
+    if not is_daylight:
+        return "night"
+    if age_s is None or age_s > stale_after_s:
+        return "stale"
+    return "ok"
+
+
+def to_iso(ts: str | None, date_str: str | None = None) -> str | None:
+    """ISO 'YYYY-MM-DDTHH:MM:SS' from a full timestamp, or from 'HH:MM' plus date_str; None if unparsable."""
+    if not isinstance(ts, str):
+        return None
+    for candidate in (ts, f"{date_str} {ts}" if date_str else None):
+        try:
+            return datetime.fromisoformat(candidate).strftime("%Y-%m-%dT%H:%M:%S")
+        except (TypeError, ValueError):
+            pass
+    return None
+
+
+def _text(value) -> str:
+    """The app declares these fields as strings: a number must not reach it as a number."""
+    return "" if value is None else str(value)
+
+
+def normalize_alert(raw: dict, plant: str, origin: str, date_str: str | None = None) -> dict:
+    if not isinstance(raw, dict):
+        raw = {}
+    severity = raw.get("severity")
+    return {
+        "id": _text(raw.get("id")),
+        "plant": plant,
+        "origin": origin,
+        "inverter": _text(raw.get("inverter")),
+        "type": _text(raw.get("type")),
+        "severity": severity if severity in ("red", "yellow", "grey") else "grey",
+        "trip_time": to_iso(raw.get("trip_time"), date_str),
+        "recovery_time": to_iso(raw.get("recovery_time"), date_str),
+        "message": _text(raw.get("message")),
+    }
+
+
+def power_limit_alerts(state: dict) -> tuple[list[dict], list[dict]]:
+    """(active, history) from the content of db/power_limit.json (Plant 1 only)."""
+    state = state if isinstance(state, dict) else {}
+    latest = state.get("latest")
+    latest = latest if isinstance(latest, dict) else {}
+    active = [normalize_alert({
+        "id": f"PL_{p.get('tx')}-{p.get('inverter')}"      # one inverter can have several kinds of problem
+              + (f"_{p['kind']}" if p.get("kind") not in (None, "", "limit") else ""),
+        "inverter": f"{p.get('tx')}-{p.get('inverter')}",
+        "type": p.get("status"),
+        "severity": "red" if p.get("level") == "critical" else "yellow",
+        "trip_time": p.get("since"),
+        "message": p.get("detail"),
+    }, "plant1", "power_limit") for p in latest.get("problems") or [] if isinstance(p, dict)]
+    history = [normalize_alert({
+        "id": f"PL_EVT_{e.get('time')}_{i}",   # one payload stamps all its events with the same time
+        "type": e.get("type"),
+        "severity": "red" if e.get("level") == "critical" else "grey",
+        "trip_time": e.get("time"),
+        "message": e.get("text"),
+    }, "plant1", "power_limit") for i, e in enumerate(state.get("events") or [])
+        if isinstance(e, dict) and e.get("type") != "reminder"]
+    return active, history
+
+
+def sort_alerts(alerts: list[dict]) -> list[dict]:
+    """Red, yellow, grey; newest trip_time first inside a severity, None last."""
+    newest_first = sorted(alerts, key=lambda a: a.get("trip_time") or "", reverse=True)
+    return sorted(newest_first, key=lambda a: _SEVERITY_RANK.get(a.get("severity"), 2))
+
+
+def _inverter_key(name: str) -> str:
+    """'INV TX3-01', 'TX3-INV01' and 'TX3-01' are the same inverter."""
+    m = re.search(r"TX(\d+)\D+(\d+)", name.upper())
+    return f"TX{m[1]}-{int(m[2]):02d}" if m else name.strip().upper()
+
+
+def _is_opening(event: dict, problem: dict) -> bool:
+    """True if a power-limit history event announced `problem`. The event is stamped some readings after the
+    start of the problem and names it in its text: "TX3: ... 3 letture consecutive, dalle 08:10"."""
+    start, time_, text = problem["trip_time"], event["trip_time"], event["message"]
+    if event["origin"] != "power_limit" or event["type"] not in ("problem", "not_following_ppc") or not start or not time_:
+        return False
+    inverter = _inverter_key(problem["inverter"])
+    named = {_inverter_key(name) for name in re.findall(r"TX\d+-INV\d+", text)}
+    if inverter not in named and f"{inverter.partition('-')[0]}: tutti" not in text:
+        return False
+    return time_ == start or (time_[:10] == start[:10] and time_ > start and f"dalle {start[11:16]}" in text)
+
+
+def dedupe_alerts(active: list[dict], history: list[dict]) -> tuple[list[dict], list[dict]]:
+    """(active sorted by sort_alerts, history in the given order) without repeats; the first one is kept.
+    Also dropped: history entries that are still active, the opening events of open power-limit problems, and
+    active power-limit problems that another origin already lists for the same inverter and type."""
+    def key(a: dict, with_time: bool) -> tuple:
+        if a["id"] and not a["id"].startswith("PL_EVT_"):       # those ids hold a list index: not stable
+            return a["plant"], a["origin"], a["id"], a["trip_time"] if with_time else None
+        return a["plant"], a["origin"], _inverter_key(a["inverter"]), a["type"], a["trip_time"], a["message"]
+
+    def problem(a: dict) -> tuple:
+        return a["plant"], _inverter_key(a["inverter"]), a["type"].casefold()
+
+    def unique(alerts: list[dict], with_time: bool, seen: set) -> list[dict]:
+        out = []
+        for a in alerts:
+            if key(a, with_time) not in seen:
+                seen.add(key(a, with_time))
+                out.append(a)
+        return out
+
+    listed = {problem(a) for a in active if a["origin"] != "power_limit" and a["inverter"]}
+    active = unique([a for a in sort_alerts(active) if a["origin"] != "power_limit" or problem(a) not in listed],
+                    False, set())
+    limits = [a for a in active if a["origin"] == "power_limit"]
+    history = [h for h in history if not any(_is_opening(h, p) for p in limits)]
+    return active, unique(history, True, {key(a, True) for a in active})
+
+
+def bucket_5min(minute_values: dict[int, float | None]) -> list[float | None]:
+    """288 slots, each the mean of its non-null minutes. Keys are minutes of day 0..1439."""
+    slots = [[] for _ in range(288)]
+    for minute, value in minute_values.items():
+        if value is not None:
+            slots[minute // 5].append(value)
+    return [sum(s) / len(s) if s else None for s in slots]
+
+
+SLOT_TIMES = [f"{s // 12:02d}:{s % 12 * 5:02d}" for s in range(288)]
+
+
+def num(value) -> float | None:
+    """Finite float, or None for anything else ('x', '', NaN, infinity, None, bool)."""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        out = float(value.replace(",", ".") if isinstance(value, str) else value)
+    except (TypeError, ValueError):
+        return None
+    return out if math.isfinite(out) else None
+
+
+def unless_missing(value, has_ac: bool) -> float | None:
+    """The analyzers sum missing inverters to 0: a 0 with no inverter reporting is no data, not zero."""
+    value = num(value)
+    return None if value == 0 and not has_ac else value
+
+
+def minute_of(ora) -> int | None:
+    """Minute of the day from 'HH:MM[:SS]' or VCOM's H.MM (12.05 = 12:05, text or number)."""
+    try:
+        if isinstance(ora, str) and ":" in ora:
+            hours, minutes = (int(x) for x in ora.split(":")[:2])
+        else:
+            value = float(ora)
+            hours, minutes = int(value), round((value - int(value)) * 100)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    total = hours * 60 + minutes
+    return total if 0 <= total < 1440 else None
+
+
+def day_slots(oras: list, values: list) -> list[float | None]:
+    """288 five-minute slots from parallel lists of times and raw values."""
+    minutes = {minute_of(o): num(v) for o, v in zip(oras, values)}
+    minutes.pop(None, None)
+    return [None if v is None else round(v, 1) for v in bucket_5min(minutes)]
+
+
+def newest_slot(values: list) -> int | None:
+    return next((i for i in reversed(range(len(values))) if values[i] is not None), None)
+
+
+def logger_source(filled: dict[str, set[int]], minute: int | None, reporting: int) -> tuple[str, str | None]:
+    """(vcom|logger|none, 'HH:MM' since when it is logger) of the reading at `minute` with `reporting` inverters.
+    `filled` is logger_fill.filled_minutes(): the minutes of each inverter that came from the Logger4000."""
+    if minute is None or not reporting:
+        return "none", None
+
+    def mostly_logger(m: int) -> bool:
+        return sum(m in minutes for minutes in filled.values()) * 2 > reporting
+
+    if not mostly_logger(minute):
+        return "vcom", None
+    while mostly_logger(minute - 1):
+        minute -= 1
+    return "logger", f"{minute // 60:02d}:{minute % 60:02d}"
+
+
+def merge_power(vcom: list, logger: list) -> tuple[list, str]:
+    """VCOM value, else logger value; source string marks each slot v / l / -."""
+    power, source = [], []
+    for v, lg in zip(vcom, logger, strict=True):
+        power.append(v if v is not None else lg)
+        source.append("v" if v is not None else "l" if lg is not None else "-")
+    return power, "".join(source)
+
+
+def source_string(vcom_minutes: set[int], logger_minutes: set[int], slots: list[int]) -> str:
+    out = []
+    for s in slots:
+        minutes = range(s * 5, s * 5 + 5)
+        v = sum(m in vcom_minutes for m in minutes)
+        lg = sum(m in logger_minutes for m in minutes)
+        out.append("-" if not (v or lg) else "l" if lg > v else "v")
+    return "".join(out)
+
+
+def heat_row(values: dict[int, float], logger_minutes: set[int], slots: list[int]) -> tuple[list, str]:
+    """(kW per slot, source per slot) of one inverter from {minute: kW}; null kW and '-' always go together."""
+    buckets = bucket_5min(values)
+    minutes = {m for m, v in values.items() if v is not None}
+    return ([None if buckets[s] is None else round(buckets[s], 1) for s in slots],
+            source_string(minutes - logger_minutes, minutes & logger_minutes, slots))
+
+
+def mask_settings(settings: dict) -> dict:
+    """Deep copy with every secret-looking string value replaced by '***'."""
+    def walk(node):
+        items = node.items() if isinstance(node, dict) else enumerate(node) if isinstance(node, list) else ()
+        for key, value in items:
+            if isinstance(value, str) and any(k in str(key).lower() for k in _SECRET_KEYS):
+                node[key] = MASK
+            else:
+                walk(value)
+        return node
+    return walk(copy.deepcopy(settings))
+
+
+def strip_masked(patch: dict) -> dict:
+    """Copy of patch without '***' values and blank secrets, so saving it keeps the stored secrets."""
+    def blank_secret(key, value):
+        blank = value is None or (isinstance(value, str) and not value.strip())
+        return blank and any(k in str(key).lower() for k in _SECRET_KEYS)
+
+    def walk(node):
+        if isinstance(node, dict):
+            return {k: walk(v) for k, v in node.items() if v != MASK and not blank_secret(k, v)}
+        if isinstance(node, list):
+            return [walk(v) for v in node]
+        return node
+    return walk(patch)
+
+
+def read_settings(path: Path) -> dict:
+    """The stored settings. Raises when the file cannot be read or is not a JSON object: saving on top
+    of the defaults instead would wipe the stored secrets."""
+    settings = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(settings, dict):
+        raise ValueError("not a JSON object")
+    return settings
+
+
+def write_settings(path: Path, settings: dict) -> None:
+    """Replace the file in one step, so no other process ever reads half of it."""
+    tmp = path.with_name(path.name + ".tmp")
+    try:
+        tmp.write_text(json.dumps(settings, indent=4), encoding="utf-8")
+        for attempt in range(5):
+            try:
+                os.replace(tmp, path)
+                return
+            except PermissionError:         # Windows: another process has the file open for a moment
+                if attempt == 4:
+                    raise
+                time.sleep(0.05)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def client_key(addr: str) -> str:
+    """Limiter key: IPv6 by /64 (one subscriber owns the whole block), anything else as-is."""
+    try:
+        ip = ipaddress.ip_address(addr)
+        if ip.version == 4:
+            return addr
+        if ip.ipv4_mapped:
+            return str(ip.ipv4_mapped)
+        return str(ipaddress.ip_network(addr + "/64", strict=False))
+    except ValueError:
+        return addr
+
+
+class TtlCache:
+    """Values kept for ttl_s seconds, at most max_entries (oldest dropped first). Thread-safe.
+    Concurrent calls for one key run fn once and share its result, or its exception. Exceptions are not kept."""
+
+    def __init__(self, ttl_s: float, max_entries: int = 64) -> None:
+        self.ttl_s = ttl_s
+        self.max_entries = max_entries
+        self._lock = threading.Lock()
+        self._done: dict = {}       # key -> (expiry, value)
+        self._running: dict = {}    # key -> Future
+
+    def get_or_compute(self, key, fn, now: float | None = None):
+        with self._lock:
+            hit = self._done.get(key)
+            if hit and (time.monotonic() if now is None else now) < hit[0]:
+                return hit[1]
+            future = self._running.get(key)
+            first = future is None
+            if first:
+                future = self._running[key] = Future()
+        if not first:
+            return future.result()
+        try:
+            value = fn()
+        except BaseException as e:
+            with self._lock:
+                if self._running.get(key) is future:
+                    del self._running[key]
+            future.set_exception(e)
+            raise
+        with self._lock:
+            if self._running.get(key) is future:        # else cleared meanwhile: the value may be old
+                del self._running[key]
+                self._done.pop(key, None)
+                while len(self._done) >= self.max_entries:
+                    del self._done[next(iter(self._done))]
+                self._done[key] = ((time.monotonic() if now is None else now) + self.ttl_s, value)
+        future.set_result(value)
+        return value
+
+    def clear(self) -> None:
+        with self._lock:
+            self._done.clear()
+            self._running.clear()
+
+
+class LoginLimiter:
+    """Locks a client for lock_s seconds after max_fails failed logins."""
+
+    MAX_CLIENTS = 10_000
+
+    def __init__(self, max_fails: int = 5, lock_s: int = 300) -> None:
+        self.max_fails = max_fails
+        self.lock_s = lock_s
+        # ponytail: in-memory, per-process, not thread-safe; old entries go only above MAX_CLIENTS (full scan per fail there)
+        self._fails: dict[str, tuple[int, float]] = {}   # client -> (count, last fail time)
+
+    def allowed(self, client: str, now: float) -> bool:
+        count, last = self._fails.get(client, (0, 0.0))
+        if count < self.max_fails:
+            return True
+        if now - last < self.lock_s:
+            return False
+        self._fails.pop(client, None)   # a parallel request may have removed it already
+        return True
+
+    def fail(self, client: str, now: float) -> None:
+        count, last = self._fails.get(client, (0, now))
+        self._fails[client] = (1 if now - last > self.lock_s else count + 1, now)
+        if len(self._fails) > self.MAX_CLIENTS:
+            for old in [c for c, (_, t) in list(self._fails.items()) if now - t > self.lock_s]:
+                self._fails.pop(old, None)
+
+    def ok(self, client: str) -> None:
+        self._fails.pop(client, None)
+
+
+# Shared instance: app.py is loaded twice (__main__ and dashboard.app), this module only once.
+login_limiter = LoginLimiter()
