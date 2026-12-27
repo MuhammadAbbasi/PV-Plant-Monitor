@@ -1,0 +1,440 @@
+package com.example.pvmonitor.ui
+
+import android.os.SystemClock
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.LocalTextStyle
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ProvideTextStyle
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import com.example.pvmonitor.data.Alert
+import com.example.pvmonitor.data.ApiResult
+import com.example.pvmonitor.logic.ageLabel
+import com.example.pvmonitor.logic.clock
+import com.example.pvmonitor.logic.inverterRanges
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.withTimeoutOrNull
+
+/** Old values are greyed this much: still 4.5:1 against cards in light and dark. */
+const val OLD_ALPHA = 0.65f
+
+val LoggerOrange = Color(0xFFF08A00)
+val NoDataGrey = Color(0xFF9E9E9E)
+val CriticalRed = Color(0xFFD32F2F)
+val WarningAmber = Color(0xFFF9A825)
+val OkGreen = Color(0xFF2E7D32)
+
+/** The fixed red and green are too dark for icons on dark cards (3:1), and the grey too light on white ones. */
+val criticalTint: Color @Composable get() = if (isSystemInDarkTheme()) Color(0xFFFF6B64) else CriticalRed
+val okTint: Color @Composable get() = if (isSystemInDarkTheme()) Color(0xFF66BB6A) else OkGreen
+val neutralTint: Color @Composable get() = MaterialTheme.colorScheme.outline
+
+/** Secondary text. On a dimmed card it takes the full text colour: the muted one would fall below 4.5:1. */
+@Composable
+fun mutedOn(dimmed: Boolean): Color =
+    if (dimmed) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
+
+// Every role that shows is set: the ones left out are Material's purple. Light: white cards on a blue-grey page.
+private val LightColors = lightColorScheme(
+    primary = Color(0xFF175CB5), // darker than the VCOM blue so blue text stays readable (4.5:1) on cards
+    onPrimary = Color.White,
+    primaryContainer = Color(0xFFD6E3FF), onPrimaryContainer = Color(0xFF001B3E),
+    secondary = Color(0xFF3E4F6B), onSecondary = Color.White,
+    secondaryContainer = Color(0xFFD3E2FA), onSecondaryContainer = Color(0xFF0F1D31),
+    background = Color(0xFFEFF2F8), onBackground = Color(0xFF191C20),
+    surface = Color(0xFFEFF2F8), onSurface = Color(0xFF191C20),
+    surfaceVariant = Color(0xFFDCE1EB), onSurfaceVariant = Color(0xFF43474E),
+    surfaceTint = Color(0xFF175CB5),
+    surfaceContainerLowest = Color.White, surfaceContainerLow = Color.White,
+    surfaceContainer = Color(0xFFE6EAF2), surfaceContainerHigh = Color(0xFFF7F9FC), surfaceContainerHighest = Color(0xFFDFE4EC),
+    outline = Color(0xFF6F757F), outlineVariant = Color(0xFFC3C7D0),
+)
+private val DarkColors = darkColorScheme(
+    primary = Color(0xFFAAC7FF), onPrimary = Color(0xFF0A305F),
+    primaryContainer = Color(0xFF284777), onPrimaryContainer = Color(0xFFD6E3FF),
+    secondary = Color(0xFFBEC6DC), onSecondary = Color(0xFF283141),
+    secondaryContainer = Color(0xFF33456A), onSecondaryContainer = Color(0xFFDAE2F9),
+    background = Color(0xFF101318), onBackground = Color(0xFFE2E2E9),
+    surface = Color(0xFF101318), onSurface = Color(0xFFE2E2E9),
+    surfaceVariant = Color(0xFF3A3F48), onSurfaceVariant = Color(0xFFC4C6D0),
+    surfaceTint = Color(0xFFAAC7FF),
+    surfaceContainerLowest = Color(0xFF0B0E13), surfaceContainerLow = Color(0xFF1C2027),
+    surfaceContainer = Color(0xFF191D23), surfaceContainerHigh = Color(0xFF282C34), surfaceContainerHighest = Color(0xFF363B44),
+    outline = Color(0xFF8E9099), outlineVariant = Color(0xFF44474E),
+)
+
+/** For a graph that is dimmed as a whole: its muted text (axis, hints) takes the full colour, as [mutedOn] does. */
+@Composable
+fun MutedOn(dimmed: Boolean, content: @Composable () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val text = LocalTextStyle.current
+    MaterialTheme(if (dimmed) colors.copy(onSurfaceVariant = colors.onSurface) else colors) { ProvideTextStyle(text, content) }
+}
+
+@Composable
+fun GetTheme(content: @Composable () -> Unit) {
+    MaterialTheme(
+        colorScheme = if (isSystemInDarkTheme()) DarkColors else LightColors,
+        content = content,
+    )
+}
+
+// ---- polling ----
+
+/** Last good response per screen, so a rotation or a tab change never blanks data the server once gave. */
+class PollCache : ViewModel() {
+    /** [error]: why the latest try failed, kept so a rotation or tab change cannot make old data look current. */
+    class Entry(val value: Any?, val at: Long, var error: String? = null)
+
+    val values = HashMap<Any, Entry>()
+
+    /** Seconds since [key] was last fetched successfully: server ages keep growing while it is unreachable. */
+    fun secondsSince(key: Any): Long = values[key]?.let { (SystemClock.elapsedRealtime() - it.at) / 1000 } ?: 0
+}
+
+class PollEnv(val cache: PollCache, val onUnauthorized: () -> Unit)
+
+val LocalPollEnv = staticCompositionLocalOf<PollEnv> { error("no PollEnv") }
+
+data class Loaded<T>(val value: T?, val error: String?, val loading: Boolean)
+
+/**
+ * Loads on entry, then every [intervalMs] while at least STARTED, and when the returned lambda is called.
+ * A failure keeps the previous value; a 401 signs out. A null [key] loads nothing.
+ */
+@Composable
+fun <T> rememberPolled(
+    key: Any?,
+    intervalMs: Long = 60_000,
+    load: suspend () -> ApiResult<T>,
+): Pair<Loaded<T>, () -> Unit> {
+    val env = LocalPollEnv.current
+    val owner = LocalLifecycleOwner.current
+    val currentLoad by rememberUpdatedState(load)
+    val trigger = remember(key) { Channel<Unit>(Channel.CONFLATED) }
+    var state by remember(key) {
+        val entry = key?.let { env.cache.values[it] }
+        @Suppress("UNCHECKED_CAST")
+        mutableStateOf(Loaded(entry?.value as T?, entry?.error, key != null))
+    }
+
+    LaunchedEffect(key, owner) {
+        if (key == null) return@LaunchedEffect
+        owner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            // Loaded less than an interval ago (tab or date switched back): show it and wait out the rest.
+            // Not after a failure: then fetch at once, with the error still up until a load succeeds.
+            env.cache.values[key]?.let {
+                val left = intervalMs - (SystemClock.elapsedRealtime() - it.at)
+                @Suppress("UNCHECKED_CAST")
+                val value = it.value as T
+                state = Loaded(value, it.error, it.error != null)
+                if (it.error == null && left > 0) withTimeoutOrNull(left) { trigger.receive() }
+            }
+            while (true) {
+                state = state.copy(loading = true)
+                val result = currentLoad()
+                env.cache.values[key]?.error = when (result) {
+                    is ApiResult.Failed -> result.message
+                    is ApiResult.Locked -> result.message
+                    else -> null
+                }
+                state = when (result) {
+                    is ApiResult.Ok -> {
+                        env.cache.values[key] = PollCache.Entry(result.value, SystemClock.elapsedRealtime())
+                        Loaded(result.value, null, false)
+                    }
+                    is ApiResult.Failed -> Loaded(state.value, result.message, false)
+                    is ApiResult.Locked -> Loaded(state.value, result.message, false)
+                    ApiResult.Unauthorized -> {
+                        env.onUnauthorized()
+                        Loaded(null, null, false)
+                    }
+                }
+                withTimeoutOrNull(intervalMs) { trigger.receive() }
+            }
+        }
+    }
+    return state to {
+        state = state.copy(loading = key != null)
+        trigger.trySend(Unit)
+        Unit
+    }
+}
+
+// ---- shared widgets ----
+
+/** Pull-to-refresh list used by every screen. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ScreenList(
+    loading: Boolean, onRefresh: () -> Unit, spacing: Dp = 16.dp,
+    state: LazyListState = rememberLazyListState(), content: LazyListScope.() -> Unit,
+) {
+    var pulled by remember { mutableStateOf(false) } // background polls do not show the spinner
+    LaunchedEffect(loading) { if (!loading) pulled = false }
+    PullToRefreshBox(
+        isRefreshing = pulled && loading,
+        onRefresh = { pulled = true; onRefresh() },
+        modifier = Modifier.fillMaxSize(),
+    ) {
+        ProvideTextStyle(MaterialTheme.typography.bodyMedium) {
+            LazyColumn(
+                Modifier.fillMaxSize(),
+                state = state,
+                contentPadding = PaddingValues(16.dp),
+                verticalArrangement = Arrangement.spacedBy(spacing),
+                content = content,
+            )
+        }
+    }
+}
+
+@Composable
+fun cardColors() = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
+
+/** The one card of the app: same colour, radius and padding everywhere. */
+@Composable
+fun PlainCard(modifier: Modifier = Modifier, spacing: Dp = 8.dp, content: @Composable ColumnScope.() -> Unit) {
+    Card(modifier.fillMaxWidth(), colors = cardColors()) {
+        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(spacing), content = content)
+    }
+}
+
+/** A measured value: the number is the hero, its unit is smaller and quiet. */
+@Composable
+fun Measure(value: String, style: TextStyle, modifier: Modifier = Modifier, dimmed: Boolean = false) {
+    val muted = mutedOn(dimmed)
+    val space = value.lastIndexOf(' ')
+    Text(
+        buildAnnotatedString {
+            if (space < 0) {
+                append(value)
+            } else {
+                append(value.substring(0, space))
+                withStyle(SpanStyle(color = muted, fontSize = style.fontSize * 0.55f)) { append(value.substring(space)) }
+            }
+        },
+        modifier,
+        style = style.copy(fontFeatureSettings = "tnum"),
+    )
+}
+
+/** Label over value. */
+@Composable
+fun Kpi(
+    label: String, value: String, modifier: Modifier = Modifier,
+    style: TextStyle = MaterialTheme.typography.titleLarge, dimmed: Boolean = false,
+) {
+    Column(modifier.semantics(mergeDescendants = true) {}) {
+        Text(label, style = MaterialTheme.typography.labelMedium, color = mutedOn(dimmed))
+        Measure(value, style, dimmed = dimmed)
+    }
+}
+
+/** A warning in a line: amber sign, text in the normal colour. */
+@Composable
+fun Notice(text: String) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Icon(Icons.Filled.Warning, contentDescription = null, Modifier.size(20.dp), tint = WarningAmber)
+        Text(text, style = MaterialTheme.typography.titleSmall)
+    }
+}
+
+/** What a list shows before it has ever received data: a spinner or why there is none. Never "all OK". */
+@Composable
+fun NoValueYet(error: String?) {
+    if (error == null) {
+        Column(verticalArrangement = Arrangement.spacedBy(16.dp)) { repeat(2) { Skeleton(Modifier.fillMaxWidth().height(160.dp)) } }
+    } else {
+        Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
+            Text("No data yet. Pull down to try again.", textAlign = TextAlign.Center)
+        }
+    }
+}
+
+/** Placeholder with the final size while the first answer is on its way. */
+@Composable
+internal fun Skeleton(modifier: Modifier) {
+    val pulse by rememberInfiniteTransition(label = "skeleton").animateFloat(
+        0.35f, 0.8f, infiniteRepeatable(tween(700), RepeatMode.Reverse), label = "pulse",
+    )
+    Box(
+        modifier
+            .graphicsLayer { alpha = pulse }
+            .background(MaterialTheme.colorScheme.surfaceVariant, MaterialTheme.shapes.medium)
+            .semantics { contentDescription = "Loading" },
+    )
+}
+
+/** Why a shell screen may be showing old figures: the plants poll, else the alerts poll, else a data source. */
+fun pollError(plantsError: String?, alertsError: String?, sourcesError: String? = null): String? =
+    plantsError ?: alertsError?.let { "Alerts not updating. $it" }
+        ?: sourcesError?.let { "Some data sources are not updating. $it" }
+
+@Composable
+fun AgeChip(ageS: Long?, state: String) {
+    val night = state == "night"
+    val stale = state == "stale"
+    Surface(
+        shape = MaterialTheme.shapes.small,
+        color = when {
+            stale -> WarningAmber
+            night -> NoDataGrey
+            else -> MaterialTheme.colorScheme.surfaceVariant
+        },
+        contentColor = if (stale || night) Color.Black else MaterialTheme.colorScheme.onSurfaceVariant,
+    ) {
+        Row(Modifier.padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (stale) Icon(Icons.Filled.Warning, "Old data", Modifier.padding(end = 4.dp).size(14.dp))
+            Text(
+                when {
+                    night -> "Night"
+                    ageS == null -> "No data"
+                    else -> "Updated ${ageLabel(ageS)}"
+                },
+                style = MaterialTheme.typography.labelMedium,
+                maxLines = 1,
+            )
+        }
+    }
+}
+
+@Composable
+fun ErrorBanner(message: String, onRetry: () -> Unit) {
+    Surface(
+        color = MaterialTheme.colorScheme.errorContainer,
+        shape = MaterialTheme.shapes.medium,
+        modifier = Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite },
+    ) {
+        Row(Modifier.padding(start = 16.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Filled.Warning, contentDescription = "Error")
+            Text(message, Modifier.weight(1f).padding(horizontal = 16.dp, vertical = 8.dp))
+            TextButton(onClick = onRetry, colors = ButtonDefaults.textButtonColors(contentColor = LocalContentColor.current)) {
+                Text("Retry")
+            }
+        }
+    }
+}
+
+fun severityLabel(severity: String) = when (severity) {
+    "red" -> "Critical"
+    "yellow" -> "Warning"
+    else -> "Info"
+}
+
+/** Shape and colour both differ per severity. */
+@Composable
+fun SeverityIcon(severity: String) {
+    val (icon, tint) = when (severity) {
+        "red" -> Icons.Filled.Warning to criticalTint
+        "yellow" -> Icons.Filled.Info to WarningAmber
+        else -> Icons.Filled.Build to neutralTint
+    }
+    Icon(icon, contentDescription = severityLabel(severity), tint = tint)
+}
+
+fun plantName(id: String) = id.replaceFirstChar { it.uppercase() }
+
+@Composable
+fun AlertRow(alerts: List<Alert>, onClick: () -> Unit) {
+    val alert = alerts.first() // a group differs only by inverter
+    var expanded by rememberSaveable(alert.plant, alert.id, alert.tripTime) { mutableStateOf(false) }
+    var overflows by remember { mutableStateOf(false) }
+    Card(onClick = onClick, modifier = Modifier.fillMaxWidth(), colors = cardColors()) {
+        Row(Modifier.padding(start = 16.dp, top = 16.dp, end = 16.dp, bottom = if (overflows || expanded) 4.dp else 16.dp)) {
+            SeverityIcon(alert.severity)
+            Column(Modifier.padding(start = 16.dp).weight(1f)) {
+                Text(
+                    listOfNotNull(plantName(alert.plant), if (alerts.size == 1) alert.inverter else "${alerts.size} inverters").joinToString(" · "),
+                    style = MaterialTheme.typography.titleSmall,
+                )
+                if (alerts.size > 1) Text(inverterRanges(alerts.mapNotNull { it.inverter }), style = MaterialTheme.typography.bodySmall)
+                Text("${severityLabel(alert.severity)} · ${alert.type.replace('_', ' ')}", fontWeight = FontWeight.SemiBold)
+                Text(
+                    "since ${clock(alert.tripTime) ?: "unknown time"}" +
+                        (clock(alert.recoveryTime)?.let { " · recovered $it" } ?: ""),
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (alert.message.isNotBlank()) {
+                    Text(
+                        alert.message,
+                        Modifier.padding(top = 4.dp),
+                        maxLines = if (expanded) Int.MAX_VALUE else 2,
+                        overflow = TextOverflow.Ellipsis,
+                        onTextLayout = { if (!expanded) overflows = it.hasVisualOverflow },
+                    )
+                    if (overflows || expanded) {
+                        TextButton(onClick = { expanded = !expanded }, contentPadding = PaddingValues(0.dp)) {
+                            Text(if (expanded) "Show less" else "Show more")
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

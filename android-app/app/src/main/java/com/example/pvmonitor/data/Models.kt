@@ -1,0 +1,293 @@
+package com.example.pvmonitor.data
+
+import com.example.pvmonitor.logic.trackerNumber
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.doubleOrNull
+
+// Mirrors the /api/mobile contract. null = the server has no value (never shown as 0).
+// Fields without a default are the ones whose absence means the response is not ours.
+
+@Serializable
+data class PlantsResponse(
+    val plants: List<Plant>,
+    @SerialName("generated_at") val generatedAt: String? = null,
+)
+
+@Serializable
+data class Plant(
+    val id: String,
+    val name: String = "",
+    @SerialName("capacity_kwp") val capacityKwp: Double? = null,
+    @SerialName("power_kw") val powerKw: Double? = null,
+    @SerialName("energy_today_kwh") val energyTodayKwh: Double? = null,
+    @SerialName("poa_wm2") val poaWm2: Double? = null,
+    val pr: Double? = null,
+    @SerialName("inverters_online") val invertersOnline: Int? = null,
+    @SerialName("inverters_total") val invertersTotal: Int? = null,
+    val alerts: AlertCounts? = null,
+    @SerialName("data_time") val dataTime: String? = null,
+    @SerialName("age_s") val ageS: Long? = null,
+    val state: String = "nodata", // ok | stale | night | nodata
+    val source: String = "none", // vcom | logger | none
+    @SerialName("logger_since") val loggerSince: String? = null,
+    @SerialName("sky_variable") val skyVariable: Boolean = false,
+)
+
+@Serializable
+data class AlertCounts(
+    val red: Int = 0,
+    val yellow: Int = 0,
+    val grey: Int = 0,
+)
+
+@Serializable
+data class AlertsResponse(
+    val active: List<Alert>,
+    val history: List<Alert> = emptyList(),
+    @SerialName("generated_at") val generatedAt: String? = null,
+)
+
+@Serializable
+data class Alert(
+    val id: String = "",
+    val plant: String = "",
+    val origin: String = "", // watchdog | plant2 | power_limit
+    val inverter: String? = null,
+    val type: String = "",
+    val severity: String = "grey", // red | yellow | grey
+    @SerialName("trip_time") val tripTime: String? = null,
+    @SerialName("recovery_time") val recoveryTime: String? = null,
+    val message: String = "",
+)
+
+@Serializable
+data class ChartResponse(
+    val plant: String = "",
+    val date: String = "",
+    @SerialName("capacity_kwp") val capacityKwp: Double? = null,
+    val time: List<String> = emptyList(),
+    @SerialName("power_kw") val powerKw: List<Double?> = emptyList(),
+    @SerialName("poa_wm2") val poaWm2: List<Double?> = emptyList(),
+    val source: String = "", // one char per slot: v, l, -
+    @SerialName("energy_kwh") val energyKwh: Double? = null,
+    val sunrise: String? = null,
+    val sunset: String? = null,
+    val state: String = "nodata",
+    @SerialName("generated_at") val generatedAt: String? = null,
+)
+
+@Serializable
+data class EnergyResponse(
+    val plant: String = "",
+    val days: List<EnergyDay> = emptyList(),
+    @SerialName("generated_at") val generatedAt: String? = null,
+)
+
+@Serializable
+data class EnergyDay(
+    val date: String = "",
+    @SerialName("energy_kwh") val energyKwh: Double? = null,
+)
+
+@Serializable
+data class HeatmapResponse(
+    val plant: String = "",
+    val date: String = "",
+    val time: List<String> = emptyList(),
+    val inverters: List<HeatmapInverter> = emptyList(),
+    val kw: Map<String, List<Double?>> = emptyMap(),
+    val source: Map<String, String> = emptyMap(),
+    val state: String = "nodata",
+    @SerialName("generated_at") val generatedAt: String? = null,
+)
+
+@Serializable
+data class HeatmapInverter(
+    val id: String = "",
+    val kwp: Double? = null,
+)
+
+@Serializable
+data class SensorsResponse(
+    val plant: String = "",
+    val date: String = "",
+    val time: List<String> = emptyList(),
+    val series: List<SensorSeries> = emptyList(),
+    @SerialName("generated_at") val generatedAt: String? = null,
+)
+
+@Serializable
+data class SensorSeries(
+    val name: String = "",
+    val unit: String = "",
+    val values: List<Double?> = emptyList(),
+)
+
+@Serializable
+data class RefetchStart(
+    val started: Boolean = false,
+    val busy: Boolean = false,
+    @SerialName("eta_s") val etaS: Int? = null,
+    @SerialName("generated_at") val generatedAt: String? = null,
+)
+
+@Serializable
+data class RefetchStatus(
+    @SerialName("is_extracting") val isExtracting: Boolean = false,
+    @SerialName("last_sync") val lastSync: String? = null,
+    @SerialName("generated_at") val generatedAt: String? = null,
+)
+
+/** The newest "read now" command of one source, as the plant PC last reported it. */
+@Serializable
+data class ReadState(
+    val status: String? = null,
+    val message: String? = null,
+    val updated: String? = null,
+)
+
+@Serializable
+data class PlantReads(
+    @SerialName("agent_online") val agentOnline: Boolean = false,
+    val tracker: ReadState? = null,
+    val logger: ReadState? = null,
+)
+
+// ---- the web dashboard's own routes ----
+// No fixed contract there, so every field is read as raw JSON: a missing or oddly typed one is null, not a failure.
+
+internal val JsonElement?.text: String? get() = (this as? JsonPrimitive)?.takeUnless { it is JsonNull }?.content
+internal val JsonElement?.number: Double? get() = (this as? JsonPrimitive)?.doubleOrNull?.takeIf { it.isFinite() }
+internal val JsonElement?.flag: Boolean? get() = (this as? JsonPrimitive)?.booleanOrNull
+private val JsonElement?.fields: Map<String, JsonElement> get() = this as? JsonObject ?: emptyMap()
+private val JsonElement?.items: List<JsonElement> get() = this as? JsonArray ?: emptyList()
+
+/** One row of GET /api/trackers. [key] is the unit (NCU and TCU), [number] the plant-wide tracker number. */
+data class Tracker(
+    val key: String,
+    val number: Int?,
+    /** Under which the server files this unit's history. */
+    val historyKey: String?,
+    val name: String,
+    val actual: Double?,
+    val target: Double?,
+    val alarm: String?,
+    val mode: String?,
+    val lastUpdate: String?,
+)
+
+internal fun trackersOf(rows: List<JsonElement>): List<Tracker> = rows.mapIndexed { i, row ->
+    val f = row.fields
+    val ncu = f["ncu_id"].text
+    val tcu = f["tcu_id"].text
+    val no = f["tracker_no"].text
+    val number = trackerNumber(ncu, tcu, no)
+    val unit = listOfNotNull(ncu, tcu).joinToString(" ")
+    Tracker(
+        key = unit.ifEmpty { "#$i" }, number = number,
+        historyKey = (no?.filter { it.isDigit() }?.toIntOrNull()?.takeIf { it > 0 } ?: number)?.toString(),
+        name = number?.let { "Tracker $it" } ?: unit.ifEmpty { "Unnamed tracker" },
+        actual = f["actual_angle"].number, target = f["target_angle"].number,
+        alarm = f["alarm"].text, mode = f["mode"].text, lastUpdate = f["last_update"].text,
+    )
+}.distinctBy { it.key } // the server's primary key; a repeat would crash the list
+
+@Serializable
+data class TrackerHistoryDto(
+    val timestamps: List<JsonElement> = emptyList(),
+    val trackers: Map<String, JsonElement> = emptyMap(),
+)
+
+class TrackerAngles(val actual: List<Double?>, val target: List<Double?>)
+
+/** 36 hours of every tracker, by tracker number. */
+class TrackerHistory(val times: List<String>, val byNumber: Map<String, TrackerAngles>)
+
+internal fun historyOf(dto: TrackerHistoryDto) = TrackerHistory(
+    dto.timestamps.map { it.text.orEmpty() },
+    dto.trackers.mapValues { (_, t) ->
+        val f = t.fields
+        TrackerAngles(f["actual"].items.map { it.number }, f["target"].items.map { it.number })
+    },
+)
+
+/** GET /api/plant/surveyed/inverter: only the per-string currents. Errors come as 200 {"error": ...}. */
+@Serializable
+data class InverterDetailDto(
+    val error: JsonElement? = null,
+    val production: JsonElement? = null,
+    @SerialName("string_currents") val stringCurrents: List<JsonElement> = emptyList(),
+)
+
+data class StringInput(
+    val mppt: Int?,
+    val letter: String,
+    val current: Double?,
+    val status: String?,
+    val reserve: Boolean,
+    /** The server's comparison: current over the inverter's average. */
+    val ratio: Double?,
+    val inverterAverage: Double?,
+)
+
+class InverterStrings(val inputs: List<StringInput>, val commsLost: Boolean)
+
+/** Inputs in MPPT order. */
+internal fun stringsOf(dto: InverterDetailDto) =
+    InverterStrings(inputsOf(dto.stringCurrents), dto.production.fields["comms_lost"].flag == true)
+
+private fun inputsOf(rows: List<JsonElement>) = rows
+    .map { it.fields }
+    .filter { it.isNotEmpty() }
+    .map {
+        StringInput(
+            it["mppt"].number?.toInt(), it["input_letter"].text.orEmpty(), it["current"].number,
+            it["status"].text, it["is_reserve"].flag == true, it["ratio"].number, it["inverter_avg"].number,
+        )
+    }
+    .sortedWith(compareBy({ it.mppt }, { it.letter }))
+
+/** GET /api/mobile/strings: every inverter's inputs at the newest reading. */
+@Serializable
+data class PlantStringsDto(val time: String? = null, val inverters: Map<String, List<JsonElement>> = emptyMap())
+
+class PlantStrings(val time: String?, val byInverter: Map<String, List<StringInput>>)
+
+internal fun plantStringsOf(dto: PlantStringsDto) = PlantStrings(dto.time, dto.inverters.mapValues { inputsOf(it.value) })
+
+/** GET /api/link_status */
+@Serializable
+data class LinkStatus(
+    @SerialName("last_heartbeat") val lastHeartbeat: JsonElement? = null,
+    val status: JsonElement? = null,
+)
+
+/** GET /api/vcom/status */
+@Serializable
+data class VcomStatus(
+    val status: JsonElement? = null,
+    @SerialName("last_checked") val lastChecked: JsonElement? = null,
+    @SerialName("down_since") val downSince: JsonElement? = null,
+)
+
+/** GET /api/power_limit: only how fresh the Logger4000 feed is. */
+@Serializable
+data class LoggerFeed(
+    @SerialName("age_s") val ageS: JsonElement? = null,
+    val stale: JsonElement? = null,
+)
+
+/** The newest release on the server; all null when there is none. */
+@Serializable
+data class AppInfo(
+    @SerialName("version_code") val versionCode: Long? = null,
+    @SerialName("version_name") val versionName: String? = null,
+    val size: Long? = null,
+)
