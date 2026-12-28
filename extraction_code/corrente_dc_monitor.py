@@ -6,7 +6,7 @@ import pandas as pd
 from .base_monitor import (
     refresh_chart, click_dati_tab, extract_infotab_table_js,
     dismiss_popup, toggle_minute_values, DATA_DIR, ERRORS_DIR,
-    get_timestamp_fetch, today_str, parse_italian_number
+    get_timestamp_fetch, today_str, parse_italian_number, NoPortalData
 )
 
 logger = logging.getLogger(__name__)
@@ -211,6 +211,8 @@ def extract_corrente_dc(page) -> pd.DataFrame:
                 return df
             else:
                 logger.warning(f"DC table extraction attempt {attempt} returned empty DataFrame.")
+        except NoPortalData:
+            raise
         except Exception as e:
             logger.warning(f"DC table extraction attempt {attempt} raised error: {e}")
 

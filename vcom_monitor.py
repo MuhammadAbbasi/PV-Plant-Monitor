@@ -67,7 +67,7 @@ except Exception:
 # ---------------------------------------------------------------------------
 # Metric extractors
 # ---------------------------------------------------------------------------
-from extraction_code.base_monitor import login, select_inverters, export_metric, load_config, dismiss_popup
+from extraction_code.base_monitor import login, select_inverters, export_metric, load_config, dismiss_popup, NoPortalData
 from extraction_code.pr_monitor import extract_pr
 from extraction_code.potenza_ac_monitor import extract_potenza_ac
 from extraction_code.corrente_dc_monitor import extract_corrente_dc
@@ -282,6 +282,9 @@ def run_extraction_cycle(page, cycle_count: int):
                     break
                 else:
                     logger.warning(f"  Attempt {attempt} for {name} returned empty data.")
+            except NoPortalData as e:
+                logger.warning(f"  {name}: {e} - not retried")
+                break
             except Exception as e:
                 logger.warning(f"  Attempt {attempt} failed for {name}: {e}")
                 if "detached from the DOM" in str(e) or "attached to the DOM" in str(e):

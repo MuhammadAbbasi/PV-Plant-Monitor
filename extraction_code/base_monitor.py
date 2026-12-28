@@ -445,6 +445,10 @@ def refresh_chart(page) -> None:
     logger.info("Out of refresh_chart")
 
 
+class NoPortalData(Exception):
+    """The portal has no files for this chart and day: retrying cannot help."""
+
+
 def click_dati_tab(page, extra_wait: float = 0) -> None:
     """Switch to the 'Dati' (data table) tab using a simple text search.
     
@@ -452,6 +456,9 @@ def click_dati_tab(page, extra_wait: float = 0) -> None:
     the VCOM page re-renders while we're interacting with it.
     """
     logger.info("Locating 'Dati' tab button...")
+    # Without this every metric retried for minutes and a cycle took 15 min instead of 2.
+    if page.locator('text=/Non sono disponibili file|No files (are )?available/i').first.is_visible():
+        raise NoPortalData("the portal has no data for this chart today")
     print("[*] Transitioning to 'Dati' (Data) view...", flush=True)
     
     max_attempts = 3
