@@ -18,7 +18,7 @@ TRACKER_TOTAL = 370          # trackers in the plant
 TRACKER_MIN_SHARE = 0.9      # below this share connected, the batch is incomplete
 TOPIC_HEARTBEAT = "telemetry/plant/heartbeat"
 TOPIC_POWER_LIMIT = "telemetry/plant/power_limit"   # Logger4000 Active Power Limit (PPC), every 5 min
-TOPIC_PLANT_LIVE = "telemetry/plant/live"           # Logger4000 AC power + string currents, every minute
+TOPIC_PLANT_LIVE = "telemetry/plant/live"           # Logger4000 AC power + string currents, every 5 min while VCOM has no data
 # two-way commands (db/remote_commands.py <-> plant PC 20 - Plant 1 Services/command_agent.py)
 TOPIC_CMD_ACK = "telemetry/plant/cmd/ack"                     # each step of a command
 TOPIC_CMD_AGENT = "telemetry/plant/cmd/agent"                 # agent online/offline (retained)
@@ -347,10 +347,25 @@ def handle_plant_live(payload):
     tmp = PLANT_LIVE_FILE.with_suffix(".tmp")
     tmp.write_text(json.dumps(payload, separators=(",", ":")), encoding="utf-8")
     tmp.replace(PLANT_LIVE_FILE)
+    _store_logger_values(payload)
     try:
         _record_plant_power(payload)
     except Exception as e:
         logging.warning(f"[PLANT LIVE] power history not recorded: {e}")
+
+
+def _store_logger_values(payload):
+    """Values per inverter of any Logger4000 reading (db/plant_link.py), then the VCOM gaps are filled."""
+    try:
+        from db import plant_link
+        plant_link.record(payload)
+    except Exception as e:
+        logging.warning(f"[LOGGER VALUES] not recorded: {e}")
+    try:
+        from db import logger_fill            # VCOM gaps <- Logger4000 inverter AC power
+        logger_fill.fill_recent_async()
+    except Exception as e:
+        logging.warning(f"[LOGGER FILL] not started: {e}")
 
 
 def _record_plant_power(payload):
@@ -359,7 +374,9 @@ def _record_plant_power(payload):
     ts = (payload.get("timestamp") or datetime.now().isoformat(timespec="seconds"))[:19]
     txs = {t.get("tx"): t for t in payload.get("transformers") or []}
     kw = lambda n: (txs.get(n) or {}).get("kw")
-    ok = sum(1 for t in txs.values() if not t.get("error") and t.get("kw") is not None)
+    # a transformer counts only with all its inverters: a partial sum is not its power
+    ok = sum(1 for t in txs.values() if not t.get("error")
+             and sum(i.get("kw") is not None for i in t.get("inverters") or []) >= 12)
     con = sqlite3.connect(ROOT_DIR / "db" / "power_limit_history.db", timeout=10)
     try:
         con.execute("""CREATE TABLE IF NOT EXISTS plant_power (
@@ -489,11 +506,7 @@ def handle_power_limit(payload):
         _record_power_limit_history(payload)
     except Exception as e:
         logging.warning(f"[POWER LIMIT] history not recorded: {e}")
-    try:
-        from db import logger_fill            # VCOM gaps <- Logger4000 inverter AC power
-        logger_fill.fill_recent_async()
-    except Exception as e:
-        logging.warning(f"[LOGGER FILL] not started: {e}")
+    _store_logger_values(payload)
     try:
         state = json.loads(POWER_LIMIT_FILE.read_text(encoding="utf-8")) if POWER_LIMIT_FILE.exists() else {}
     except Exception:

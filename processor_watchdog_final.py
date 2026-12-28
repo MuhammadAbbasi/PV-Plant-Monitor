@@ -259,7 +259,7 @@ def _tg_settled(alarm: dict, now_dt: datetime, recent: dict) -> bool:
     These alarms trip and clear within minutes when the newest data row is incomplete (one
     cabin's values arrive after the others); every new trip used to send a new message."""
     alarm_id = alarm.get("id", "")
-    if not (alarm_id.startswith(("SUB_OFFLINE_", "DC_")) or alarm_id.endswith(("_COMMS_LOST", "_LOW_AC", "_LOW_PR"))):
+    if not (alarm_id.startswith(("SUB_OFFLINE_", "DC_", "PLANT_LINK_")) or alarm_id.endswith(("_COMMS_LOST", "_LOW_AC", "_LOW_PR"))):
         return True
     try:
         if (now_dt - datetime.fromisoformat(str(alarm.get("trip_time")))).total_seconds() < TG_SETTLE_SEC:
@@ -1903,6 +1903,42 @@ def _evaluate_alarms(date_str, settings, macro_health, inverter_health, plant_dr
             logger.error(f"Error calculating alarm duration: {e}")
             return ""
 
+    # --- Lost, or only not read? (db/plant_link.py) ---
+    # A row filled from the Logger4000 misses an inverter also when the link to the plant broke during
+    # the reading. Such a gap is no alarm of the inverter: one alarm for the link instead.
+    link, lost, silent_tx, unread = None, {}, {}, set()
+    if date_str == now_dt.strftime("%Y-%m-%d"):
+        try:
+            from db import logger_fill, plant_link
+            missing_now = {i for i in INVERTER_IDS if inverter_health.get(f"INV {i}", {}).get("comms_lost_flag")}
+            minute = int(ora) * 60 + int(round((ora % 1) * 100))
+            from_logger = sum(minute in m for m in logger_fill.filled_minutes(date_str).values())
+            link = plant_link.status()
+            if link:
+                lost, silent_tx = link["lost"], link["silent"]
+            if from_logger * 2 >= max(1, len(INVERTER_IDS) - len(missing_now)):     # not a VCOM row
+                unread = {i for i in missing_now if i not in lost and i.split("-")[0] not in silent_tx}
+        except Exception as e:
+            logger.warning(f"Plant link check failed: {e}")
+    link_alarm_id = "PLANT_LINK_UNSTABLE"
+    checked_ids.add(link_alarm_id)
+    prev_link = prev_alarm_map.get(link_alarm_id)
+    if link and (link["unstable"] or (prev_link and not link["stable"])):
+        alarm = prev_link or {"id": link_alarm_id, "inverter": "IMPIANTO", "type": "COLLEGAMENTO INSTABILE",
+                              "severity": "red", "trip_time": link["since"]}
+        alarm["message"] = (f"Collegamento con l'impianto instabile: letti {link['read']}/36 inverter all'ultima "
+                            f"lettura dei Logger4000. I valori mancanti non sono guasti degli inverter.")
+        if should_alert("comm_lost", "dashboard"):
+            current_active.append(alarm)
+        if should_alert("comm_lost", "telegram") and should_send_tg(alarm):
+            fire_tg(alarm, "COLLEGAMENTO", f"📶 {alarm['message']}")
+    elif prev_link:
+        prev_link["recovery_time"] = timestamp
+        historical_trail.append(prev_link)
+        _tg_cooldown.pop(link_alarm_id, None)
+        if prev_link.get("last_tg_sent") and should_alert("recovery", "telegram"):
+            add_tg_msg("RIPRISTINO", "✅ Collegamento con l'impianto di nuovo stabile")
+
     # --- Substation / Cabin Offline Alarms (all 12 inverters of TX1/TX2/TX3 down) ---
     CABIN_NAMES = {"TX1": "Cabina Est", "TX2": "Cabina Centro", "TX3": "Cabina Ovest"}
     offline_cabins = set()
@@ -1930,6 +1966,9 @@ def _evaluate_alarms(date_str, settings, macro_health, inverter_health, plant_dr
             and (poa_val is not None and poa_val >= 50.0)
             and current_grid_limit > 5.0
         )
+
+        if any(i in unread for i in tx_invs):            # not read: nothing is known about the cabin
+            is_cabin_comms_offline = is_cabin_power_offline = False
 
         if is_cabin_comms_offline or is_cabin_power_offline:
             offline_cabins.add(tx)
@@ -1994,7 +2033,11 @@ def _evaluate_alarms(date_str, settings, macro_health, inverter_health, plant_dr
         checked_ids.add(comms_alarm_id)
         is_comms_lost = h.get("comms_lost_flag", False)
 
-        if is_comms_lost:
+        if inv_id in unread:
+            # no news about this inverter: an open alarm stays as it is, none is opened
+            if comms_alarm_id in prev_alarm_map and "logger_confirmed" in prev_alarm_map[comms_alarm_id]:
+                current_active.append(prev_alarm_map[comms_alarm_id])
+        elif is_comms_lost:
             is_day_prod = (
                 (daylight_start <= ora <= actual_sunset)
                 and ((poa_val is not None and poa_val >= 50.0) or avg_ac_power >= 1000.0)
@@ -2019,9 +2062,12 @@ def _evaluate_alarms(date_str, settings, macro_health, inverter_health, plant_dr
                     "inverter": inv_label,
                     "type": "COMUNICAZIONE PERSA",
                     "severity": comms_sev,
-                    "trip_time": timestamp,
+                    # confirmed by 3 logger readings: the 10 minutes before a message count from the first
+                    "trip_time": lost.get(inv_id, timestamp),
                     "message": comms_msg
                 }
+            if inv_id in lost or inv_tx in silent_tx:
+                alarm["logger_confirmed"] = True
             if should_alert("comm_lost", "dashboard"):
                 current_active.append(alarm)
             if comms_sev == "red" and should_alert("comm_lost", "telegram") and should_send_tg(alarm):
@@ -2595,6 +2641,8 @@ def _live_data_signature(date_str: str) -> str:
         h = sqlite3.connect(f"file:{ROOT / 'db' / 'power_limit_history.db'}?mode=ro", uri=True, timeout=10)
         try:
             last_logger = h.execute("SELECT MAX(ts) FROM power_limit_history").fetchone()[0]
+            if h.execute("SELECT 1 FROM sqlite_master WHERE name = 'logger_values'").fetchone():
+                last_logger = max(last_logger or "", h.execute("SELECT MAX(ts) FROM logger_values").fetchone()[0] or "")
         finally:
             h.close()
         return f"{n}:{ora}:{last_logger}"

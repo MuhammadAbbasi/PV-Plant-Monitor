@@ -1871,10 +1871,26 @@ class AnalyticsManager {
         const meta = data.series;
         const limIdx = meta.map((s, i) => s.limit ? i : -1).filter(i => i >= 0);
         const nMain = meta.length - limIdx.length;
+        // plant view: power, POA and energy of the day together, each on its own scale
+        const names = f => meta.filter(f).map(s => s.name);
+        const extraAxis = !meta.some(s => s.axis) ? null : [
+            names(s => !s.limit && !s.axis).length && { seriesName: names(s => !s.limit && !s.axis), min: 0,
+              title: { text: `Potenza [${unit}]` }, labels: { formatter: v => v == null ? "" : v.toFixed(0) } },
+            names(s => s.axis === "energy").length && { seriesName: names(s => s.axis === "energy"), min: 0,
+              title: { text: "Energia del giorno [MWh]", style: { color: "#34d399" } },
+              labels: { style: { colors: "#34d399" }, formatter: v => v == null ? "" : v.toFixed(1) } },
+            names(s => s.axis === "poa").length && { seriesName: names(s => s.axis === "poa"), opposite: true, min: 0,
+              title: { text: "Irraggiamento POA [W/m²]", style: { color: "#fbbf24" } },
+              labels: { style: { colors: "#fbbf24" }, formatter: v => v == null ? "" : v.toFixed(0) } },
+            limIdx.length && { seriesName: names(s => s.limit), opposite: true, min: 0, max: 100,
+              title: { text: 'Limite potenza attiva [%]' }, labels: { formatter: v => v == null ? "" : v.toFixed(0) } }
+        ].filter(Boolean);
+        const note = el("ana-notes");
+        if (note) { note.textContent = (data.notes || []).join(" · "); note.hidden = !(data.notes || []).length; }
         const many = nMain > 12;
         const fmt = v => v == null ? "" : (Math.abs(v) >= 100 ? v.toFixed(0) : v.toFixed(1));
         // one axis per series (ApexCharts), grouped: kW on the left, limit % on the right
-        const yaxis = !limIdx.length
+        const yaxis = extraAxis ? extraAxis : !limIdx.length
             ? { title: { text: unit ? `Potenza [${unit}]` : 'Value' }, labels: { formatter: fmt } }
             : [
                 { seriesName: meta.filter(s => !s.limit).map(s => s.name), min: 0,

@@ -55,15 +55,17 @@ def _logger_samples(day: str, field: str, factor: float) -> dict:
         return {}
     h = sqlite3.connect(f"file:{HISTORY_DB}?mode=ro", uri=True, timeout=10)
     try:
-        if field not in {r[1] for r in h.execute("PRAGMA table_info(power_limit_history)")}:
-            return {}                                   # receiver not yet storing this value
-        rows = h.execute(f"SELECT ts, inverter_id, {field} FROM power_limit_history "
-                         f"WHERE ts >= ? AND ts < ? AND {field} IS NOT NULL",
-                         (f"{day}T00:00:00", f"{day}T23:59:59.9")).fetchall()
+        rows = []
+        # limit readings, then the fast ones (db/plant_link.py): a table may miss, or miss this value
+        for table in ("power_limit_history", "logger_values"):
+            if field in {r[1] for r in h.execute(f"PRAGMA table_info({table})")}:
+                rows += h.execute(f"SELECT ts, inverter_id, {field} FROM {table} "
+                                  f"WHERE ts >= ? AND ts < ? AND {field} IS NOT NULL",
+                                  (f"{day}T00:00:00", f"{day}T23:59:59.9")).fetchall()
     finally:
         h.close()
     out = {}
-    for ts, inv, v in rows:
+    for ts, inv, v in sorted(rows, key=lambda r: r[0]):     # the last value of a minute wins
         try:
             t = datetime.fromisoformat(ts[:19])
         except ValueError:

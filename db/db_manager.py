@@ -1739,9 +1739,9 @@ def _logger_plant_series(t0, t1) -> list:
     if not inv.empty:
         g = inv.groupby("ts")
         s15 = g["kw"].agg(lambda x: x.sum() if x.notna().sum() == 36 else np.nan)
-        if not kw.empty:
-            s15 = s15[s15.index < kw.index.min()]
-        kw = pd.concat([s15, kw]).sort_index()
+        if not kw.empty:            # the live feed wins in the 5 minutes it covers; it may come and go
+            s15 = s15[~s15.index.floor("5min").isin(kw.index.floor("5min"))]
+        kw = pd.concat([s15, kw]).dropna().sort_index()
     if not kw.dropna().empty:
         out.append({"name": "Logger4000 (36 inv.)", "unit": "kW", "color": "#a855f7", "overlay": True,
                     "sr": kw.astype(float), "hold": 16})
@@ -1832,6 +1832,66 @@ def _power_limit_series(conn, t0, t1, inverter_ids: list) -> list:
     return out
 
 
+def _no_series() -> "pd.Series":
+    return pd.Series(dtype=float, index=pd.DatetimeIndex([]))
+
+
+def _poa_series(conn, t0, t1) -> "pd.Series":
+    """Irradiance on the module plane [W/m2] from VCOM: mean of the plant's POA sensors with a value."""
+    cols = [r[1] for r in conn.execute('PRAGMA table_info("irraggiamento")') if "_POA" in r[1]]
+    if not cols:
+        return _no_series()
+    df = pd.read_sql_query(f'SELECT _date, Ora, {", ".join(chr(34) + c + chr(34) for c in cols)} FROM irraggiamento '
+                           'WHERE _date >= ? AND _date <= ?', conn,
+                           params=(t0.strftime("%Y-%m-%d"), t1.strftime("%Y-%m-%d")))
+    if df.empty:
+        return _no_series()
+    df["ts"] = pd.to_datetime(df["_date"] + "T" + df["Ora"].map(_ora_to_hhmm), errors="coerce")
+    df = df.dropna(subset=["ts"]).drop_duplicates("ts", keep="last").set_index("ts").sort_index()
+    return df.loc[t0:t1, cols].apply(pd.to_numeric, errors="coerce").mean(axis=1).dropna()
+
+
+def _daily_energy(kw: "pd.Series", max_gap_min: int = 60) -> "pd.Series":
+    """Energy produced since midnight [MWh] from a power series [kW]. Between two samples the mean power
+    counts; a gap longer than max_gap_min adds nothing (energy unknown, never invented)."""
+    kw = kw.dropna().sort_index()
+    kw = kw[~kw.index.duplicated(keep="last")].clip(lower=0)
+    if kw.empty:
+        return kw
+    hours = kw.index.to_series().diff().dt.total_seconds() / 3600
+    step = (kw + kw.shift()) / 2 * hours / 1000
+    day = kw.index.normalize()
+    step[(hours > max_gap_min / 60) | (day != pd.Series(day, index=kw.index).shift())] = 0
+    return step.fillna(0).groupby(day).cumsum()
+
+
+def _poa_energy_series(conn, t0, t1, vcom_kw: "pd.Series", extra: list) -> tuple:
+    """(series, notes) of the plant view: POA and the energy of the day. Power for the energy: VCOM,
+    and the Logger4000 where VCOM has no value."""
+    logger_kw = next((e["sr"] for e in extra if e.get("overlay")), _no_series()).dropna()
+    kw = vcom_kw.dropna()
+    if not logger_kw.empty:
+        kw = pd.concat([kw, logger_kw[~logger_kw.index.floor("5min").isin(kw.index.floor("5min"))]])
+    out, notes = [], []
+    poa = _poa_series(conn, t0, t1)
+    if not poa.empty:
+        out.append({"name": "Irraggiamento POA", "unit": "W/m²", "axis": "poa", "overlay": True,
+                    "color": "#fbbf24", "sr": poa, "hold": 4})
+    end = min(t1, pd.Timestamp.now())
+    blind = [d for d in pd.date_range(t0.normalize(), end.normalize(), freq="D")
+             if not (poa.index.normalize() == d).any()]
+    if blind:
+        notes.append("Irraggiamento POA non disponibile da VCOM: " + ", ".join(d.strftime("%d/%m") for d in blind))
+    energy = _daily_energy(kw)
+    if not energy.empty:
+        out.append({"name": "Energia del giorno", "unit": "MWh", "axis": "energy", "overlay": True,
+                    "color": "#34d399", "sr": energy, "hold": 60})
+        gaps = energy.index.to_series().diff().dt.total_seconds() / 60
+        if (gaps[energy.diff().ne(0).values] > 15).any():
+            notes.append("Energia stimata dove mancano letture di potenza (oltre 60 min non conteggiata)")
+    return out, notes
+
+
 def get_active_power_history(scope: str, date_start: str, date_end: str,
                              time_start: str = None, time_end: str = None,
                              inverter_ids: list[str] = None, max_points: int = 1500) -> dict:
@@ -1868,9 +1928,12 @@ def get_active_power_history(scope: str, date_start: str, date_end: str,
             df = df.loc[t0:t1, list(wanted)].apply(pd.to_numeric, errors="coerce") * factor
             df = df.replace([np.inf, -np.inf], np.nan)
         ids = list(wanted.values()) if scope != "plant" else []
-        extra = _power_limit_series(conn, t0, t1, ids)
+        extra, notes = _power_limit_series(conn, t0, t1, ids), []
         if scope == "plant":
             extra = _logger_plant_series(t0, t1) + extra
+            vcom_kw = pd.to_numeric(df["Potenza [kW]"], errors="coerce") if not df.empty else _no_series()
+            more, notes = _poa_energy_series(conn, t0, t1, vcom_kw, extra)
+            extra = extra + more
         if df.empty and not extra:
             return {"timestamps": [], "series": [], "unit": "kW"}
 
@@ -1895,6 +1958,7 @@ def get_active_power_history(scope: str, date_start: str, date_end: str,
         return {
             "timestamps": [t.strftime("%Y-%m-%dT%H:%M:%S") for t in grid],
             "series": series + extra,
+            "notes": notes,            # e.g. days without POA
             "events": events,          # limit deviations of running inverters -> shaded bands
             "unit": "kW",
         }
