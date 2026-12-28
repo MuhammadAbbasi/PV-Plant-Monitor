@@ -106,7 +106,7 @@ private class Fleet(trackers: List<Tracker>, now: LocalDateTime) {
 @Composable
 private fun look(state: TrackerState) = when (state) {
     TrackerState.ALARM -> Icons.Filled.Warning to criticalTint
-    TrackerState.ATTENTION -> Icons.Filled.Info to WarningAmber
+    TrackerState.ATTENTION -> Icons.Filled.Info to warningTint
     TrackerState.OFFLINE -> Icons.Filled.Clear to neutralTint
     TrackerState.TRACKING -> Icons.Filled.CheckCircle to okTint
 }
@@ -191,7 +191,7 @@ internal fun TrackersTab(api: Api) {
             )
         }
         val rows = if (showAll) fleet.all else fleet.problems
-        if (rows.isEmpty() && fleet.silent == 0) item(key = "none") { Text("No problem trackers") }
+        if (rows.isEmpty() && fleet.silent == 0) item(key = "none") { EmptyState("No problem trackers", good = true) }
         items(rows, key = { it.tracker.key }) { row ->
             // An offline unit's angles are old even while the rest of the fleet is fresh.
             val rowOld = row.state == TrackerState.OFFLINE || dim < 1f
@@ -309,8 +309,8 @@ private fun HistorySheet(api: Api, tracker: Tracker, shared: Boolean, onDismiss:
                 else -> {
                     AngleChart(data, angles.actual, angles.target, body)
                     Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                        Text("━ Actual angle", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge)
-                        Text("┅ Target angle", color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.labelLarge)
+                        LegendItem("Actual angle", MaterialTheme.colorScheme.primary)
+                        LegendItem("Target angle", MaterialTheme.colorScheme.onSurface, dashed = true)
                     }
                 }
             }

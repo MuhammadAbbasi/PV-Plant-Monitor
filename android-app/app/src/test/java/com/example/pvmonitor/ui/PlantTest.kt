@@ -1,6 +1,9 @@
 package com.example.pvmonitor.ui
 
+import com.example.pvmonitor.data.ChartResponse
 import com.example.pvmonitor.data.EnergyDay
+import com.example.pvmonitor.data.HeatmapInverter
+import com.example.pvmonitor.data.HeatmapResponse
 import java.time.LocalDate
 import org.junit.Assert.assertEquals
 import org.junit.Test
@@ -50,5 +53,22 @@ class PlantTest {
         val days = everyDay(listOf(EnergyDay("2026-03-02", 5.0)), LocalDate.parse("2026-03-01"), 3)
         assertEquals(listOf("2026-03-01", "2026-03-02", "2026-03-03"), days.map { it.date })
         assertEquals(listOf(null, 5.0, null), days.map { it.energyKwh })
+    }
+
+    @Test
+    fun inverterLinesFindTheMedianAndTheWeakest() {
+        val heat = HeatmapResponse(
+            date = "2026-03-01", time = listOf("10:00", "10:05"),
+            inverters = listOf("A", "B", "C", "D").map { HeatmapInverter(it) },
+            kw = mapOf("A" to listOf(100.0, 110.0), "B" to listOf(90.0, null), "C" to listOf(10.0, 20.0), "D" to listOf(null, null)),
+        )
+        val lines = InverterLines(heat)
+        assertEquals(listOf(90.0, 110.0), lines.median)
+        assertEquals("C", lines.ids[lines.lowest!!])        // D never reported: missing, not lowest
+        assertEquals(1, lines.silent)
+        assertEquals("C" to 20.0, lines.lowestAt(1))
+        val chart = ChartResponse(date = "2026-03-01", time = listOf("09:55", "10:00", "10:05"), poaWm2 = listOf(1.0, 500.0, null))
+        assertEquals(listOf(500.0, null), poaFor(heat, chart))
+        assertEquals(null, poaFor(heat, chart.copy(date = "2026-02-28")))  // another day's irradiance is not drawn
     }
 }

@@ -1,5 +1,6 @@
 package com.example.pvmonitor.ui
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.relocation.BringIntoViewRequester
@@ -10,6 +11,8 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.Row
 import androidx.compose.material3.Button
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.lifecycle.Lifecycle
@@ -82,11 +85,11 @@ class Refetch : ViewModel() {
             when (val r = api.refetch(plant)) {
                 is ApiResult.Ok -> when {
                     r.value.busy -> extracting(plant, r.value.etaS, null)
-                    !r.value.started -> stop("The extraction did not start. Try again.")
+                    !r.value.started -> stop("The read did not start. Try again.")
                     // The server's own clock when it answered: a phone that runs fast cannot hide the new data.
                     else -> extracting(plant, r.value.etaS, serverTime(r.value.generatedAt) ?: tapped)
                 }
-                is ApiResult.Failed -> stop("Could not start the extraction. Try again.")
+                is ApiResult.Failed -> stop("Could not start the read. Try again.")
                 is ApiResult.Locked -> stop(r.message)
                 ApiResult.Unauthorized -> {
                     stop(null)
@@ -111,7 +114,7 @@ class Refetch : ViewModel() {
             when (val r = api.refetchStatus(plant)) {
                 is ApiResult.Ok -> if (refetchFinished(r.value.isExtracting, r.value.lastSync, since)) {
                     finished++
-                    return stop(if (since == null) "Extraction finished" else "New data received")
+                    return stop(if (since == null) "Read finished" else "New data received")
                 }
                 ApiResult.Unauthorized -> {
                     stop(null)
@@ -119,14 +122,15 @@ class Refetch : ViewModel() {
                 }
                 else -> {} // a lost connection: keep asking until the time limit
             }
-            if (System.currentTimeMillis() > deadline) return stop("This is taking longer than expected")
+            if (System.currentTimeMillis() > deadline) return stop("No new data yet. The portal may have none.")
         }
     }
 
     private fun extracting(plant: String, etaS: Int?, from: LocalDateTime?) {
         val eta = etaS ?: if (plant == "plant1") 120 else 30
-        message = (if (from == null) "An extraction is already running" else "Extracting") + "… usually about " + if (eta >= 60) "${(eta + 30) / 60} minutes" else "$eta seconds"
-        deadline = System.currentTimeMillis() + 15 * 60_000L
+        message = (if (from == null) "A read is already running" else "Reading") + " · about " + if (eta >= 60) "${(eta + 30) / 60} min" else "$eta s"
+        // Three times the usual duration, then the wait ends: it used to sit there for 15 minutes.
+        deadline = System.currentTimeMillis() + maxOf(3 * eta, 180) * 1000L
         since = from
         following = true
     }
@@ -155,7 +159,7 @@ internal fun FetchNewData(fetch: Refetch, api: Api, plant: String) {
             onClick = { fetch.start(api, plant, env.onUnauthorized) },
             enabled = !fetch.running,
             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-        ) { Text(if (plant == "plant1") "Fetch VCOM data" else "Fetch new data") }
+        ) { Text(if (plant == "plant1") "Read VCOM now" else "Read new data") }
         if (fetch.running) LinearProgressIndicator(Modifier.fillMaxWidth())
         fetch.message?.let {
             Text(
@@ -163,7 +167,16 @@ internal fun FetchNewData(fetch: Refetch, api: Api, plant: String) {
                 style = MaterialTheme.typography.bodyMedium,
             )
         }
-        if (plant == "plant1") PlantPcReads(api, reveal = { fetch.reveal = true }) { fetch.finished++ }
+        if (plant == "plant1") {
+            // Trackers and Logger4000 arrive by themselves: their manual reads stay folded away.
+            var more by rememberSaveable { mutableStateOf(false) }
+            TextButton(onClick = { more = !more }, modifier = Modifier.heightIn(min = 48.dp)) {
+                Text(if (more) "Hide other sources" else "Trackers and Logger4000")
+            }
+            AnimatedVisibility(more) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { PlantPcReads(api, reveal = { fetch.reveal = true }) { fetch.finished++ } }
+            }
+        }
     }
 }
 
@@ -209,7 +222,7 @@ private fun PlantPcReads(api: Api, reveal: () -> Unit, onNewData: () -> Unit) {
     val state = reads
     Text("Plant PC", style = MaterialTheme.typography.titleSmall)
     if (state != null && !state.agentOnline) {
-        Text("The plant PC is not answering. A request may get no reply.",
+        Text("Plant PC not answering.",
             color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
     }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

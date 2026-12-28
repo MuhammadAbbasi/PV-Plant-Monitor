@@ -1,5 +1,8 @@
 package com.example.pvmonitor.ui
 
+import androidx.compose.runtime.getValue
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -67,9 +70,9 @@ fun PlantsScreen(api: Api, plants: Loaded<PlantsResponse>, alertsError: String?,
 private fun StatusLabel(status: Status) {
     val (icon, tint) = when (status) {
         Status.CRITICAL -> Icons.Filled.Warning to criticalTint
-        Status.WARNING, Status.STALE -> Icons.Filled.Info to WarningAmber
+        Status.WARNING, Status.STALE -> Icons.Filled.Info to warningTint
         Status.NIGHT, Status.NO_DATA, Status.OFFLINE -> Icons.Filled.Close to neutralTint
-        Status.UNKNOWN -> Icons.Filled.Warning to WarningAmber
+        Status.UNKNOWN -> Icons.Filled.Warning to warningTint
         Status.OK -> Icons.Filled.CheckCircle to okTint
     }
     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -104,21 +107,23 @@ fun PlantCard(p: Plant, fetchedAgoS: Long, offline: Boolean, onClick: () -> Unit
             ) {
                 Row(verticalAlignment = Alignment.Bottom) {
                     Measure(kw(power), MaterialTheme.typography.displaySmall, Modifier.weight(1f), dimmed = dim)
-                    share?.let { Text("${(it * 100).roundToInt()} % of peak", Modifier.padding(bottom = 4.dp), color = mutedOn(dim)) }
+                    share?.let { Text("${(it * 100).roundToInt()} %", Modifier.padding(bottom = 4.dp), color = mutedOn(dim)) }
                 }
                 // No bar at all without a value: an empty bar reads as zero.
                 share?.let { 
+                    val shown by animateFloatAsState(it, tween(600), label = "share")
                     LinearProgressIndicator(
-                        progress = { it }, modifier = Modifier.fillMaxWidth().height(8.dp),
+                        progress = { shown }, modifier = Modifier.fillMaxWidth().height(8.dp),
                         trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
                         gapSize = 0.dp, drawStopIndicator = {}, // Material's end dot reads as a second value
                     )
                  }
-                Text(
-                    "Today ${energy(p.measured(p.energyTodayKwh))} · POA " +
-                        (p.measured(p.poaWm2)?.let { "${it.roundToInt()} W/m²" } ?: "—"),
-                )
-                Text("Inverters ${p.invertersOnline.takeUnless { old && it == 0 } ?: "—"}/${p.invertersTotal ?: "—"} online")
+                Row {
+                    val small = MaterialTheme.typography.titleMedium
+                    Kpi("Today", energy(p.measured(p.energyTodayKwh)), Modifier.weight(1f), small, dim)
+                    Kpi("POA", p.measured(p.poaWm2)?.let { "${it.roundToInt()} W/m²" } ?: "—", Modifier.weight(1f), small, dim)
+                    Kpi("Inverters", "${p.invertersOnline.takeUnless { old && it == 0 } ?: "—"}/${p.invertersTotal ?: "—"}", Modifier.weight(0.8f), small, dim)
+                }
                 AlertCountsRow(p.alerts?.red, p.alerts?.yellow)
             }
             if (p.source == "logger") {
@@ -139,7 +144,7 @@ fun PlantCard(p: Plant, fetchedAgoS: Long, offline: Boolean, onClick: () -> Unit
 fun AlertCountsRow(red: Int?, yellow: Int?, grey: Int? = null, hideZeros: Boolean = false) {
     if (red == null || yellow == null) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Filled.Warning, contentDescription = null, Modifier.size(20.dp), tint = WarningAmber)
+            Icon(Icons.Filled.Warning, contentDescription = null, Modifier.size(20.dp), tint = warningTint)
             Text(" Alerts unavailable")
         }
         return

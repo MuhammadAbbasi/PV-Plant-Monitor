@@ -1,6 +1,7 @@
 package com.example.pvmonitor.ui
 
 import android.os.SystemClock
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -14,7 +15,9 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -25,6 +28,7 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.ButtonDefaults
@@ -77,6 +81,7 @@ import com.example.pvmonitor.data.ApiResult
 import com.example.pvmonitor.logic.ageLabel
 import com.example.pvmonitor.logic.clock
 import com.example.pvmonitor.logic.inverterRanges
+import com.example.pvmonitor.logic.plain
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -93,6 +98,9 @@ val OkGreen = Color(0xFF2E7D32)
 val criticalTint: Color @Composable get() = if (isSystemInDarkTheme()) Color(0xFFFF6B64) else CriticalRed
 val okTint: Color @Composable get() = if (isSystemInDarkTheme()) Color(0xFF66BB6A) else OkGreen
 val neutralTint: Color @Composable get() = MaterialTheme.colorScheme.outline
+
+/** The amber is 2:1 on white cards: a darker one there keeps warning icons at 3:1 or better. */
+val warningTint: Color @Composable get() = if (isSystemInDarkTheme()) WarningAmber else Color(0xFFB26A00)
 
 /** Secondary text. On a dimmed card it takes the full text colour: the muted one would fall below 4.5:1. */
 @Composable
@@ -244,7 +252,8 @@ fun ScreenList(
     ) {
         ProvideTextStyle(MaterialTheme.typography.bodyMedium) {
             LazyColumn(
-                Modifier.fillMaxSize(),
+                // Capped and centred: on a tablet the cards do not stretch from edge to edge.
+                Modifier.align(Alignment.TopCenter).fillMaxHeight().widthIn(max = 640.dp).fillMaxWidth(),
                 state = state,
                 contentPadding = PaddingValues(16.dp),
                 verticalArrangement = Arrangement.spacedBy(spacing),
@@ -300,7 +309,7 @@ fun Kpi(
 @Composable
 fun Notice(text: String) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Icon(Icons.Filled.Warning, contentDescription = null, Modifier.size(20.dp), tint = WarningAmber)
+        Icon(Icons.Filled.Warning, contentDescription = null, Modifier.size(20.dp), tint = warningTint)
         Text(text, style = MaterialTheme.typography.titleSmall)
     }
 }
@@ -314,6 +323,21 @@ fun NoValueYet(error: String?) {
         Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
             Text("No data yet. Pull down to try again.", textAlign = TextAlign.Center)
         }
+    }
+}
+
+/** Nothing to list. [good]: that is good news (no alerts), not missing data. */
+@Composable
+fun EmptyState(title: String, good: Boolean = false) {
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Icon(
+            if (good) Icons.Filled.CheckCircle else Icons.Filled.Info, contentDescription = null,
+            Modifier.size(20.dp), tint = if (good) okTint else neutralTint,
+        )
+        Text(title, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
@@ -392,7 +416,7 @@ fun severityLabel(severity: String) = when (severity) {
 fun SeverityIcon(severity: String) {
     val (icon, tint) = when (severity) {
         "red" -> Icons.Filled.Warning to criticalTint
-        "yellow" -> Icons.Filled.Info to WarningAmber
+        "yellow" -> Icons.Filled.Info to warningTint
         else -> Icons.Filled.Build to neutralTint
     }
     Icon(icon, contentDescription = severityLabel(severity), tint = tint)
@@ -400,40 +424,34 @@ fun SeverityIcon(severity: String) {
 
 fun plantName(id: String) = id.replaceFirstChar { it.uppercase() }
 
+/** One line of the message until tapped; tapped, the whole message and where it leads. */
 @Composable
-fun AlertRow(alerts: List<Alert>, onClick: () -> Unit) {
+fun AlertRow(alerts: List<Alert>, openLabel: String, onOpen: () -> Unit) {
     val alert = alerts.first() // a group differs only by inverter
     var expanded by rememberSaveable(alert.plant, alert.id, alert.tripTime) { mutableStateOf(false) }
-    var overflows by remember { mutableStateOf(false) }
-    Card(onClick = onClick, modifier = Modifier.fillMaxWidth(), colors = cardColors()) {
-        Row(Modifier.padding(start = 16.dp, top = 16.dp, end = 16.dp, bottom = if (overflows || expanded) 4.dp else 16.dp)) {
+    val message = remember(alert.message) { plain(alert.message) }
+    Card(onClick = { expanded = !expanded }, modifier = Modifier.fillMaxWidth(), colors = cardColors()) {
+        Row(Modifier.padding(start = 16.dp, top = 16.dp, end = 16.dp, bottom = if (expanded) 4.dp else 16.dp)) {
             SeverityIcon(alert.severity)
-            Column(Modifier.padding(start = 16.dp).weight(1f)) {
+            Column(Modifier.padding(start = 16.dp).weight(1f).animateContentSize()) {
                 Text(
                     listOfNotNull(plantName(alert.plant), if (alerts.size == 1) alert.inverter else "${alerts.size} inverters").joinToString(" · "),
                     style = MaterialTheme.typography.titleSmall,
                 )
                 if (alerts.size > 1) Text(inverterRanges(alerts.mapNotNull { it.inverter }), style = MaterialTheme.typography.bodySmall)
-                Text("${severityLabel(alert.severity)} · ${alert.type.replace('_', ' ')}", fontWeight = FontWeight.SemiBold)
+                Text(alert.type.replace('_', ' ').replaceFirstChar { it.uppercase() }, fontWeight = FontWeight.SemiBold)
                 Text(
                     "since ${clock(alert.tripTime) ?: "unknown time"}" +
                         (clock(alert.recoveryTime)?.let { " · recovered $it" } ?: ""),
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                if (alert.message.isNotBlank()) {
+                if (message.isNotBlank()) {
                     Text(
-                        alert.message,
-                        Modifier.padding(top = 4.dp),
-                        maxLines = if (expanded) Int.MAX_VALUE else 2,
-                        overflow = TextOverflow.Ellipsis,
-                        onTextLayout = { if (!expanded) overflows = it.hasVisualOverflow },
+                        message, Modifier.padding(top = 4.dp),
+                        maxLines = if (expanded) Int.MAX_VALUE else 1, overflow = TextOverflow.Ellipsis,
                     )
-                    if (overflows || expanded) {
-                        TextButton(onClick = { expanded = !expanded }, contentPadding = PaddingValues(0.dp)) {
-                            Text(if (expanded) "Show less" else "Show more")
-                        }
-                    }
                 }
+                if (expanded) TextButton(onClick = onOpen, contentPadding = PaddingValues(0.dp)) { Text(openLabel) }
             }
         }
     }

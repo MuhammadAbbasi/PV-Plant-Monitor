@@ -112,12 +112,18 @@ fun PlantScreen(plantId: String, nav: NavController, api: Api, plants: Loaded<Pl
     val (heatmap, refreshHeatmap) = rememberPolled(heatKey.takeIf { overview || tab == "Heatmap" }) {
         api.heatmap(plantId, heatDate.toString())
     }
+    // The inverter graph is always today's: when the day graph shows another day or a range, today's irradiance is fetched too.
+    val sameDay = range == "Day" && daysBack == 0
+    val (extra, refreshExtra) = rememberPolled("chart:$plantId:$today".takeIf { overview && !sameDay }) {
+        api.chart(plantId, today.toString())
+    }
+    val todayChart = if (sameDay) chart.value else extra.value
     val shownChart = held(chart)
     val dimChart = chart.value == null || chart.error != null || chart.value.state == "stale"
     val bars = Loaded(energyData.value?.let { everyDay(it.days, start, span) }, energyData.error, energyData.loading)
     val shownBars = held(bars)
     val dimBars = bars.value == null || bars.error != null
-    val refresh = { refreshPlants(); refreshAlerts(); refreshChart(); refreshEnergy(); refreshHeatmap() }
+    val refresh = { refreshPlants(); refreshAlerts(); refreshChart(); refreshEnergy(); refreshHeatmap(); refreshExtra() }
 
     val fetch = viewModel<Refetch>(key = "refetch:$plantId")
     val env = LocalPollEnv.current
@@ -212,6 +218,30 @@ fun PlantScreen(plantId: String, nav: NavController, api: Api, plants: Loaded<Pl
                     else -> Skeleton(Modifier.fillMaxWidth().height(160.dp))
                 }
             }
+            item { FetchNewData(fetch, api, plantId) }
+            item { Text("Active alerts", style = MaterialTheme.typography.titleMedium) }
+            val active = alerts.value?.active
+            // The server can fail to evaluate a plant's alerts: that is "unknown", never "none".
+            val unknown = plants.value?.plants?.any { it.id == plantId && it.alerts == null } == true
+            if (unknown && !(active == null && alerts.error != null)) item { Notice("Alerts unavailable for this plant") }
+            val groups = active?.let { groupAlerts(sortAlerts(it)) }
+            when {
+                groups == null -> item {
+                    if (alerts.error != null) Notice("Alerts unavailable for this plant") // the banner says why
+                    else Skeleton(Modifier.fillMaxWidth().height(72.dp))
+                }
+                else -> {
+                    if (alerts.error != null) item { Text("Not updating: last successful check.") }
+                    if (groups.isEmpty() && !unknown) item { EmptyState("No active alerts", good = alerts.error == null) }
+                    // The three worst here; the rest are one tap away.
+                    for (g in groups.take(3)) item(key = identity(g.first())) { AlertRow(g, "All alerts") { nav.navigate("alerts?plant=$plantId") } }
+                }
+            }
+            item {
+                TextButton(onClick = { nav.navigate("alerts?plant=$plantId") }, modifier = Modifier.heightIn(min = 48.dp), contentPadding = PaddingValues(0.dp)) {
+                    Text(if ((groups?.size ?: 0) > 3) "All ${groups!!.size} active alerts" else "Alerts and history")
+                }
+            }
             item {
                 PlainCard(spacing = 4.dp) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -234,34 +264,21 @@ fun PlantScreen(plantId: String, nav: NavController, api: Api, plants: Loaded<Pl
                 }
             }
             item {
+                PlainCard {
+                    Text("Inverter power · today", style = MaterialTheme.typography.titleMedium)
+                    val data = heatmap.value
+                    if (data == null) {
+                        Placeholder(heatmap.error, Modifier.fillMaxWidth().height(220.dp))
+                    } else {
+                        InverterChart(data, remember(data, todayChart) { poaFor(data, todayChart) })
+                    }
+                }
+            }
+            item {
                 Card(onClick = { daysBack = 0; tab = "Heatmap" }, modifier = Modifier.fillMaxWidth(), colors = cardColors()) {
                     HeatmapPreview(heatmap)
                 }
             }
-            item { Text("Active alerts", style = MaterialTheme.typography.titleMedium) }
-            val active = alerts.value?.active
-            // The server can fail to evaluate a plant's alerts: that is "unknown", never "none".
-            val unknown = plants.value?.plants?.any { it.id == plantId && it.alerts == null } == true
-            if (unknown && !(active == null && alerts.error != null)) item { Notice("Alerts unavailable for this plant") }
-            when {
-                active == null -> item {
-                    if (alerts.error != null) Notice("Alerts unavailable for this plant") // the banner says why
-                    else Skeleton(Modifier.fillMaxWidth().height(72.dp))
-                }
-                else -> {
-                    if (alerts.error != null) item { Text("Alerts not updating: this is the last successful check.") }
-                    if (active.isEmpty() && !unknown) {
-                        item { Text(if (alerts.error == null) "No active alerts" else "None were active then.") }
-                    }
-                    for (g in groupAlerts(sortAlerts(active))) item(key = identity(g.first())) { AlertRow(g) { nav.navigate("alerts?plant=$plantId") } }
-                }
-            }
-            item {
-                TextButton(onClick = { nav.navigate("alerts?plant=$plantId") }, modifier = Modifier.heightIn(min = 48.dp), contentPadding = PaddingValues(0.dp)) {
-                    Text("All alerts for this plant")
-                }
-            }
-            item { FetchNewData(fetch, api, plantId) }
         }
     }
 }
@@ -283,6 +300,13 @@ private fun HeatmapPreview(loaded: Loaded<HeatmapResponse>) {
             )
         }
     }
+}
+
+/** Irradiance of the same day, one value per heatmap slot; null when that day's graph is not loaded or has none. */
+internal fun poaFor(heat: HeatmapResponse, chart: ChartResponse?): List<Double?>? {
+    if (chart == null || chart.date != heat.date) return null
+    val at = chart.time.withIndex().associate { it.value to it.index }
+    return heat.time.map { t -> at[t]?.let { chart.poaWm2.getOrNull(it) } }.takeIf { p -> p.any { it != null } }
 }
 
 /** A skeleton while loading; the reason once loading has failed. */

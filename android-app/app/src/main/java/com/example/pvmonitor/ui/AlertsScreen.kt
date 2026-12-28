@@ -62,13 +62,14 @@ fun AlertsScreen(
         for (p in unknown) item { Notice("Alerts unavailable for ${p.name.ifBlank { plantName(p.id) }}") }
         if (list.isEmpty() && (unknown.isEmpty() || known.isNotEmpty())) {
             item {
-                Text(
+                EmptyState(
                     (if (history) "No alerts in history" else "No active alerts") +
                         (if (unknown.isEmpty()) "" else " for ${known.joinToString { it.name.ifBlank { plantName(it.id) } }}") +
                         if (alerts.error != null) " at the last successful check" else "",
+                    good = !history && alerts.error == null,
                 )
             }
         }
-        for (g in groupAlerts(list)) item(key = identity(g.first())) { AlertRow(g) { onPlant(g.first().plant) } }
+        for (g in groupAlerts(list)) item(key = identity(g.first())) { AlertRow(g, "Open plant") { onPlant(g.first().plant) } }
     }
 }

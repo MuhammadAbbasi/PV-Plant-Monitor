@@ -23,7 +23,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.List
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material3.AlertDialog
@@ -217,7 +220,7 @@ private fun App(session: Session, cache: PollCache, pending: String?, onOpened: 
                         Text(
                             when {
                                 route == "summary" -> "Summary"
-                                route == "more" -> "More"
+                                route == "more" -> "Status"
                                 route == ALERTS_ROUTE -> "Alerts"
                                 route == PLANT_ROUTE -> plantName(entry?.arguments?.getString("id").orEmpty())
                                 else -> "Plants"
@@ -290,7 +293,7 @@ private fun App(session: Session, cache: PollCache, pending: String?, onOpened: 
                     for ((tab, label, icon) in listOf(
                         Triple("plants", "Plants", Icons.Filled.Home),
                         Triple("summary", "Summary", Icons.AutoMirrored.Filled.List),
-                        Triple("more", "More", Icons.Filled.MoreVert),
+                        Triple("more", "Status", Icons.Filled.Info),
                     )) {
                         NavigationBarItem(
                             selected = route == tab || (tab == "plants" && route == PLANT_ROUTE),
@@ -304,7 +307,10 @@ private fun App(session: Session, cache: PollCache, pending: String?, onOpened: 
         ) { insets ->
             NavHost(
                 nav, startDestination = start, Modifier.padding(insets).consumeWindowInsets(insets),
-                enterTransition = { fadeIn(tween(200)) }, exitTransition = { fadeOut(tween(200)) },
+                enterTransition = { fadeIn(tween(260)) + slideInHorizontally(tween(260)) { it / 10 } },
+                exitTransition = { fadeOut(tween(180)) },
+                popEnterTransition = { fadeIn(tween(260)) + slideInHorizontally(tween(260)) { -it / 10 } },
+                popExitTransition = { fadeOut(tween(180)) + slideOutHorizontally(tween(180)) { it / 10 } },
             ) {
                 composable("login") {
                     LoginScreen(session, notice, onSignedIn = {

@@ -133,7 +133,7 @@ private fun chartSummary(chart: ChartResponse): String {
 }
 
 /** Touch position -> the caller's index, on tap and on horizontal drag (vertical drags still scroll the page). */
-private fun Modifier.scrub(key: Any, onX: (x: Float, width: Float) -> Unit) = this
+internal fun Modifier.scrub(key: Any, onX: (x: Float, width: Float) -> Unit) = this
     .pointerInput(key) { detectTapGestures { onX(it.x, size.width.toFloat()) } }
     .pointerInput(key) {
         detectHorizontalDragGestures { change, _ -> onX(change.position.x, size.width.toFloat()) }
@@ -191,7 +191,7 @@ private fun Plot.curve(values: List<Double?>, from: Int, to: Int, max: Double, c
 }
 
 @Composable
-private fun Readout(text: String?, hint: String) {
+internal fun Readout(text: String?, hint: String) {
     Text(
         text ?: hint,
         style = if (text == null) MaterialTheme.typography.bodySmall
@@ -415,7 +415,7 @@ fun NoteChip(text: String) {
 }
 
 @Composable
-private fun LegendItem(text: String, color: Color, dashed: Boolean = false, thin: Boolean = false) {
+internal fun LegendItem(text: String, color: Color, dashed: Boolean = false, thin: Boolean = false) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Canvas(Modifier.size(28.dp, 12.dp)) {
             if (dashed) drawRect(color.copy(alpha = 0.2f))

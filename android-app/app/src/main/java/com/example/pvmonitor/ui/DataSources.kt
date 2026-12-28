@@ -103,7 +103,7 @@ internal fun SourceRow(s: Source) {
             Text(s.name, style = MaterialTheme.typography.titleSmall)
             Text(s.detail, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        if (s.warn) Icon(Icons.Filled.Warning, contentDescription = null, Modifier.size(16.dp), tint = WarningAmber)
+        if (s.warn) Icon(Icons.Filled.Warning, contentDescription = null, Modifier.size(16.dp), tint = warningTint)
         Text(s.state.replaceFirstChar { it.uppercase() }, style = MaterialTheme.typography.labelLarge)
     }
 }

@@ -10,6 +10,11 @@ import kotlin.math.abs
 
 private const val DASH = "—"
 
+private val PICTOGRAMS = Regex("[\\x{1F000}-\\x{1FAFF}\\x{2600}-\\x{27BF}\\x{2B00}-\\x{2BFF}\\x{FE0F}\\x{200D}]")
+
+/** Server text without emoji and other pictograms: the app marks severity with its own icons. */
+fun plain(text: String): String = text.replace(PICTOGRAMS, "").replace(Regex("[ \\t]{2,}"), " ").trim()
+
 fun ageLabel(ageS: Long?): String = when {
     ageS == null -> "no data"
     ageS < 60 -> "just now"

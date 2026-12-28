@@ -9,6 +9,11 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class LogicTest {
+    @Test fun plain_dropsPictograms() {
+        assertEquals("TX1-INV07 PR low", plain("\uD83D\uDD34 TX1-INV07 \u26A0\uFE0F PR low"))
+        assertEquals("Power 12 kW → 0 kW", plain("Power 12 kW → 0 kW")) // arrows and units stay
+    }
+
     @Test fun segments_splitRuns() {
         assertEquals(listOf(Segment(Source.NONE,0,2), Segment(Source.VCOM,2,4), Segment(Source.LOGGER,4,6), Segment(Source.VCOM,6,7)),
             segments("--vvllv"))

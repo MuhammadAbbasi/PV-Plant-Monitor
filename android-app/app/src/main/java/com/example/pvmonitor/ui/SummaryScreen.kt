@@ -72,9 +72,9 @@ fun SummaryScreen(
             item { NoValueYet(alerts.error) }
         } else {
             if (latest.isEmpty()) {
-                item { Text(if (alerts.error == null) "No recent alerts" else "No recent alerts at the last successful check") }
+                item { EmptyState("No recent alerts", good = alerts.error == null) }
             }
-            for (g in latest) item(key = identity(g.first())) { AlertRow(g) { onPlant(g.first().plant) } }
+            for (g in latest) item(key = identity(g.first())) { AlertRow(g, "Open plant") { onPlant(g.first().plant) } }
         }
     }
 }
@@ -167,7 +167,7 @@ private fun PowerToday(plant1: Loaded<ChartResponse>, plant2: Loaded<ChartRespon
                 fontWeight = FontWeight.SemiBold,
             )
         }
-        Text("Scale 0 – ${kw(top)} · peak ${kw(peak)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text("Peak ${kw(peak)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         val dim = if (failed.isNotEmpty() || charts.any { it.second.value?.state == "stale" }) OLD_ALPHA else 1f
         Canvas(
             Modifier.fillMaxWidth().height(180.dp).alpha(dim).semantics {
@@ -218,18 +218,8 @@ private fun PowerToday(plant1: Loaded<ChartResponse>, plant2: Loaded<ChartRespon
             area(b, a, SecondPlant)
         }
         Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-            Legend(blue, "Plant 1" + if (a.all { it == null }) " (no data)" else "")
-            Legend(SecondPlant, "Plant 2" + if (b.all { it == null }) " (no data)" else "")
+            LegendItem("Plant 1" + if (a.all { it == null }) " (no data)" else "", blue)
+            LegendItem("Plant 2" + if (b.all { it == null }) " (no data)" else "", SecondPlant)
         }
-        Text("Gaps mean no data.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-    }
-}
-
-/** Coloured square, text in the normal colour so it stays readable. */
-@Composable
-private fun Legend(color: Color, text: String) {
-    Row {
-        Text("■ ", color = color)
-        Text(text)
     }
 }
