@@ -1,6 +1,7 @@
 package com.example.pvmonitor.data
 
 import com.example.pvmonitor.logic.trackerNumber
+import com.example.pvmonitor.logic.trackerUnit
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonArray
@@ -137,6 +138,34 @@ data class InverterMetric(
     val values: Map<String, List<Double?>> = emptyMap(),
 )
 
+/** The plant from above, in metres with y down: structures as rectangles, inverters and cabins as points. */
+@Serializable
+data class PlantMap(
+    val plant: String = "",
+    val w: Double = 1.0,
+    val h: Double = 1.0,
+    val rows: List<MapItem> = emptyList(),
+    val inverters: List<MapItem> = emptyList(),
+    val transformers: List<MapItem> = emptyList(),
+    val updated: String? = null,
+)
+
+/** [s] is ok, warning, critical or none (no reading). [w] and [h] are 0 for a point. */
+@Serializable
+data class MapItem(
+    val id: String = "",
+    val t: String = "",
+    val x: Double = 0.0,
+    val y: Double = 0.0,
+    val w: Double = 0.0,
+    val h: Double = 0.0,
+    val s: String = "none",
+    val lines: List<MapLine> = emptyList(),
+)
+
+@Serializable
+data class MapLine(val t: String = "", val s: String = "none")
+
 @Serializable
 data class SensorsResponse(
     val plant: String = "",
@@ -199,6 +228,8 @@ data class Tracker(
     /** Under which the server files this unit's history. */
     val historyKey: String?,
     val name: String,
+    /** "NCU 1 · TCU 74", empty when the server sent neither. */
+    val unit: String,
     val actual: Double?,
     val target: Double?,
     val alarm: String?,
@@ -211,12 +242,13 @@ internal fun trackersOf(rows: List<JsonElement>): List<Tracker> = rows.mapIndexe
     val ncu = f["ncu_id"].text
     val tcu = f["tcu_id"].text
     val no = f["tracker_no"].text
-    val number = trackerNumber(ncu, tcu, no)
+    val number = trackerNumber(no)
     val unit = listOfNotNull(ncu, tcu).joinToString(" ")
     Tracker(
         key = unit.ifEmpty { "#$i" }, number = number,
-        historyKey = (no?.filter { it.isDigit() }?.toIntOrNull()?.takeIf { it > 0 } ?: number)?.toString(),
+        historyKey = number?.toString(),
         name = number?.let { "Tracker $it" } ?: unit.ifEmpty { "Unnamed tracker" },
+        unit = trackerUnit(ncu, tcu),
         actual = f["actual_angle"].number, target = f["target_angle"].number,
         alarm = f["alarm"].text, mode = f["mode"].text, lastUpdate = f["last_update"].text,
     )

@@ -327,6 +327,54 @@ def test_inverter_metrics():
     assert m["dc"]["values"] == {"1.1": [7.5]} and set(m) == {"power", "dc"}
 
 
+def test_map():
+    setup()
+    LAYOUT.load_surveyed_layout = lambda: {
+        "trackers": [{"id": "TRACKER 1", "n": 1, "ncu": 1, "tcu": "53", "x": 100.0, "y0": 260.0, "y1": 200.0, "w": 2.0,
+                      "strings": ["TX1-INV07-STR21", "TX1-INV07-STR22"], "mppts": ["TX1-INV07-MPPT08", "TX1-INV07-MPPT08"]},
+                     {"id": "TRACKER 2", "n": 2, "ncu": 1, "tcu": "54", "x": 110.0, "y0": 260.0, "y1": 200.0, "w": 2.0}],
+        "inverters": [{"id": "TX1-INV07", "x": 130.0, "y": 250.0}],
+        "transformers": [{"id": "TX1", "cx": 120.0, "cy": 240.0}]}
+    LAYOUT.get_surveyed_state = lambda: {
+        "generated": "2026-01-02T10:00:00",
+        "trackers": {"TRACKER 1": {"status": "green", "actual_angle": -12.34, "target_angle": -12.0},
+                     "TRACKER 2": {"status": "red", "reason": "allarme tracker"}},
+        "strings": {"TX1-INV07-STR21": {"status": "red", "per_string_a": 0.0, "note": "0 A"},
+                    "TX1-INV07-STR22": {"status": "green", "per_string_a": 8.75, "note": "fine"}},
+        "inverters": {"TX1-INV07": {"status": "yellow", "temp": "yellow", "temp_v": 71.5, "iso_v": "x"}},
+        "problems": [{"scope": "inverter", "severity": "yellow", "message": "hot", "inverters": ["TX1-INV07"]},
+                     {"scope": "plant", "severity": "yellow", "message": "everyone", "inverters": ["TX1-INV07"]}]}
+    m = api._map("plant1")
+    one, two = m["rows"]
+    assert (m["w"], m["h"]) == (50.0, 80.0) and (one["x"], one["y"], one["w"], one["h"]) == (9.0, 10.0, 2.0, 60.0)
+    assert one["s"] == "critical" and [x["t"] for x in one["lines"]] == [
+        "NCU 1 · TCU 53", "Angle -12.3°, target -12.0°", "TX1-07-STR21 · MPPT 08 · 0.0 A · 0 A", "TX1-07-STR22 · MPPT 08 · 8.8 A"]
+    assert two["s"] == "critical" and two["lines"][-1] == {"t": "allarme tracker", "s": "critical"}
+    inv = m["inverters"][0]
+    assert (inv["t"], inv["x"], inv["y"], inv["s"]) == ("TX1-07", 40.0, 20.0, "warning")
+    assert inv["lines"] == [{"t": "Temperature 71.5 °C", "s": "warning"}, {"t": "hot", "s": "warning"}]
+    assert m["transformers"] == [{"id": "TX1", "x": 30.0, "y": 30.0}] and m["updated"] == "2026-01-02T10:00:00"
+    def broken(): raise OSError("no snapshot")
+    LAYOUT.get_surveyed_state = broken                              # no state: the map is still drawn, all "none"
+    assert {r["s"] for r in api._map("plant1")["rows"]} == {"none"}
+    if not (api.ROOT / "plants" / "plant2" / "layout.json").exists():
+        return                                                      # a copy without the surveyed layout
+    MAM.load_snapshot = lambda d=None: {
+        "timestamp": "t", "mppts": {"1.1:6": {"status": "yellow", "per_string_a": 5.0, "ratio_pct": 70.2}},
+        "inverters": {"1.1": {"status": "green", "ac": "green", "ac_v": 100.0, "ac_ratio_pct": 99.6},
+                      "1.2": {"status": "offline", "comms_lost": True, "reasons": ["offline"]}}}
+    m = api._map("plant2")                                         # the real layout file
+    assert len(m["rows"]) == 495 and len(m["inverters"]) == 20 and len(m["transformers"]) == 4
+    assert all(0 <= r["x"] <= m["w"] and 0 <= r["y"] <= m["h"] for r in m["rows"] + m["inverters"])
+    lines = [x for r in m["rows"] for x in r["lines"]]
+    assert sum(len(r["lines"]) for r in m["rows"]) >= 367 and {x["s"] for x in lines} == {"warning", "none"}
+    assert any(x["t"].endswith("MPPT 6 · string 17 · 5.0 A, 70 % of the median") for x in lines)
+    by = {i["id"]: i for i in m["inverters"]}
+    assert by["1.1"]["lines"] == [{"t": "AC 100.0 kW, 100 % of the others", "s": "ok"}] and by["1.2"]["s"] == "none"
+    assert asyncio.run(api.get_map("plant2"))["plant"] == "plant2"
+    fails(400, lambda: asyncio.run(api.get_map("nope")))
+
+
 def test_strings():
     setup()
     DB.get_latest_string_telemetry = lambda day: {"latest_ora": "11:40", "inverters": {"TX1-01": [

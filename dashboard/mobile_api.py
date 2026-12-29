@@ -593,6 +593,120 @@ async def get_inverters(plant: Optional[str] = None, date: Optional[str] = None)
     return _reply(await asyncio.to_thread(_cached_day, "inverters", _inverter_metrics, plant, date))
 
 
+# ── /map ─────────────────────────────────────────────────────────────────────
+MAP_PAD_M = 10
+_SEVERITY = {"green": "ok", "yellow": "warning", "red": "critical"}     # anything else has no reading: "none"
+_RANK = {"none": 0, "ok": 1, "warning": 2, "critical": 3}
+
+
+def _sev(status) -> str:
+    return _SEVERITY.get(status, "none")
+
+
+def _worst(severities) -> str:
+    return max(severities, key=_RANK.get, default="none")
+
+
+def _line(text: str, severity: str = "none") -> dict:
+    return {"t": text, "s": severity}
+
+
+def _plant1_map() -> dict:
+    """Trackers as rectangles, each with the strings on it; inverters and cabins as points. Metres, y down."""
+    from db.surveyed_map_helpers import get_surveyed_state, load_surveyed_layout
+    layout = load_surveyed_layout()
+    state = _try("map state", {}, get_surveyed_state)
+    trackers, inverters = layout["trackers"], layout.get("inverters") or []
+    xs = [t["x"] for t in trackers] + [i["x"] for i in inverters]
+    ys = [y for t in trackers for y in (t["y0"], t["y1"])] + [i["y"] for i in inverters]
+    left, top = min(xs) - MAP_PAD_M, max(ys) + MAP_PAD_M
+    strings, tracker_state = state.get("strings") or {}, state.get("trackers") or {}
+    rows = []
+    for t in trackers:
+        ts = tracker_state.get(t["id"]) or {}
+        lines = [_line(f"NCU {t['ncu']} · TCU {t['tcu']}")]
+        actual, target = num(ts.get("actual_angle")), num(ts.get("target_angle"))
+        if actual is not None and target is not None:
+            lines.append(_line(f"Angle {actual:.1f}°, target {target:.1f}°"))
+        if ts.get("reason"):
+            lines.append(_line(str(ts["reason"]), _sev(ts.get("status"))))
+        for sid, mppt in zip(t.get("strings") or [], t.get("mppts") or []):
+            st = strings.get(sid) or {}
+            sev, amps = _sev(st.get("status")), num(st.get("per_string_a"))
+            text = f"{sid.replace('-INV', '-')} · MPPT {mppt[-2:]}" + ("" if amps is None else f" · {amps:.1f} A")
+            if sev in ("warning", "critical") and st.get("note"):
+                text += f" · {st['note']}"
+            lines.append(_line(text, sev))
+        rows.append({"id": t["id"], "t": f"Tracker {t['n']}", "x": round(t["x"] - t["w"] / 2 - left, 1),
+                     "y": round(top - t["y0"], 1), "w": t["w"], "h": round(t["y0"] - t["y1"], 1),
+                     "s": _worst(x["s"] for x in lines), "lines": lines})
+    problems = [p for p in state.get("problems") or [] if p.get("scope") != "plant" and p.get("message")]
+    points = []
+    for i in inverters:
+        st = (state.get("inverters") or {}).get(i["id"]) or {}
+        lines = [_line(f"{name} {v:g} {unit}", _sev(st.get(key)))
+                 for name, key, unit in (("PR", "pr", "%"), ("Temperature", "temp", "°C"), ("Insulation", "iso", "kΩ"))
+                 if (v := num(st.get(key + "_v"))) is not None]
+        if st.get("comms_lost"):
+            lines.append(_line("No communication"))
+        lines += [_line(str(p["message"]), _sev(p.get("severity"))) for p in problems if i["id"] in (p.get("inverters") or [])]
+        points.append({"id": i["id"], "t": i["id"].replace("-INV", "-"), "x": round(i["x"] - left, 1),
+                       "y": round(top - i["y"], 1), "s": _sev(st.get("status")), "lines": lines})
+    return {"w": round(max(xs) + MAP_PAD_M - left, 1), "h": round(top - min(ys) + MAP_PAD_M, 1), "rows": rows,
+            "inverters": points, "updated": state.get("generated"),
+            "transformers": [{"id": x["id"], "x": round(x["cx"] - left, 1), "y": round(top - x["cy"], 1)}
+                             for x in layout.get("transformers") or []]}
+
+
+def _plant2_map() -> dict:
+    """Tables as rectangles, each with its strings and the health of their MPPT (VCOM has no string currents)."""
+    from plants.plant2.db import load_snapshot
+    layout = json.loads((ROOT / "plants" / "plant2" / "layout.json").read_text("utf-8"))
+    snap = _try("map state", {}, lambda: load_snapshot() or {})
+    mppts, health, height = snap.get("mppts") or {}, snap.get("inverters") or {}, layout["h"]
+    rows = []
+    for t in layout["tables"]:
+        lines = []
+        for sid in t["s"]:
+            s = layout["strings"][sid]
+            inv, mp = health.get(s["inv"]) or {}, mppts.get(f"{s['inv']}:{s['mppt']}") or {}
+            down = inv.get("status") in ("red", "offline", "grey")
+            text = f"Inverter {s['inv']} · MPPT {s['mppt']} · string {s['n']}"
+            if not down and num(mp.get("per_string_a")) is not None:
+                text += f" · {mp['per_string_a']:.1f} A"
+                if num(mp.get("ratio_pct")) is not None:
+                    text += f", {mp['ratio_pct']:.0f} % of the median"
+            lines.append(_line(text, _sev(inv.get("status") if down else mp.get("status"))))
+        rows.append({"id": str(t["i"]), "t": f"Table {t['i'] + 1}", "x": t["x"], "y": round(height - t["y"] - t["h"], 1),
+                     "w": t["w"], "h": t["h"], "s": _worst(x["s"] for x in lines), "lines": lines})
+    points = []
+    for i in layout["inverters"]:
+        st = health.get(i["id"]) or {}
+        lines = []
+        if (kw := num(st.get("ac_v"))) is not None:
+            ratio = num(st.get("ac_ratio_pct"))
+            lines.append(_line(f"AC {kw:.1f} kW" + ("" if ratio is None else f", {ratio:.0f} % of the others"), _sev(st.get("ac"))))
+        if st.get("comms_lost"):
+            lines.append(_line("No communication"))
+        lines += [_line(str(r), _sev(st.get("status"))) for r in st.get("reasons") or []]
+        points.append({"id": i["id"], "t": f"Inverter {i['id']}", "x": i["x"], "y": round(height - i["y"], 1),
+                       "s": _sev(st.get("status")), "lines": lines})
+    return {"w": layout["w"], "h": height, "rows": rows, "inverters": points,
+            "updated": snap.get("timestamp") or snap.get("data_time"),
+            "transformers": [{"id": x["id"], "x": round(x["x"] + x["w"] / 2, 1), "y": round(height - x["y"] - x["h"] / 2, 1)}
+                             for x in layout.get("transformers") or []]}
+
+
+def _map(pid: str) -> dict:
+    return {"plant": pid, **(_plant1_map() if pid == "plant1" else _plant2_map())}
+
+
+@router.get("/map")
+async def get_map(plant: Optional[str] = None):
+    pid = _plant_id(plant)
+    return _reply(await asyncio.to_thread(_cached, TODAY_CACHE, ("map", pid, _today()), _map, pid))
+
+
 # ── /energy ──────────────────────────────────────────────────────────────────
 def _day_energy(pid: str, day: str) -> Optional[float]:
     if pid == "plant2":
