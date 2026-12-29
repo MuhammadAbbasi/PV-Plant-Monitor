@@ -121,6 +121,21 @@ def handled(alert: dict, marks: dict, now: datetime | None = None) -> dict | Non
     return {k: mark.get(k) for k in ("do", "until", "at")}
 
 
+STILL_DEG = 1.0         # a tracker that turned less than this between two readings did not move
+
+
+def tracker_stop(actual, target, before: tuple | None, limit: float) -> str:
+    """"none", "suspected" or "confirmed" for one tracker. `before` is its previous reading (actual, target).
+    Off its target once is only a suspicion: the next reading confirms it when the tracker is still off and has
+    not turned. One that is off but turning is catching up, so it stays a suspicion."""
+    if actual is None or target is None or abs(actual - target) <= limit:
+        return "none"
+    if not before or before[0] is None or before[1] is None:
+        return "suspected"
+    was_off = abs(before[0] - before[1]) > limit
+    return "confirmed" if was_off and abs(actual - before[0]) <= STILL_DEG else "suspected"
+
+
 def power_limit_alerts(state: dict) -> tuple[list[dict], list[dict]]:
     """(active, history) from the content of db/power_limit.json (Plant 1 only)."""
     state = state if isinstance(state, dict) else {}

@@ -1,5 +1,10 @@
 package com.example.pvmonitor.ui
 
+import com.example.pvmonitor.logic.offTarget
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.geometry.Size
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -87,28 +92,46 @@ private class Fleet(trackers: List<Tracker>, now: LocalDateTime) {
     val newestAge: Long?
     val silent = (TRACKER_TOTAL - trackers.size).coerceAtLeast(0) // the server drops rows older than 24 h
     val tracking: Int
+    val stopped: Int
     val alarm: Int
-    val attention: Int
+    val checking: Int
+    val mode: Int
     val offline: Int
     val byNumber: Map<Int, Row1>
 
     init {
-        all = trackers.map { Row1(it, trackerState(it.alarm, it.mode, it.actual, it.target, it.lastUpdate, now)) }
+        all = trackers.map { Row1(it, trackerState(it.alarm, it.mode, it.actual, it.target, it.lastUpdate, now, it.stop)) }
             .sortedBy { it.tracker.number ?: Int.MAX_VALUE }
         problems = all.filter { it.state != TrackerState.TRACKING }.sortedBy { it.state }
         byNumber = all.filter { it.tracker.number != null }.associateBy { it.tracker.number!! }
         newestAge = trackers.mapNotNull { secondsAgo(it.lastUpdate, now) }.minOrNull()
         tracking = all.size - problems.size
+        stopped = problems.count { it.state == TrackerState.STOPPED }
         alarm = problems.count { it.state == TrackerState.ALARM }
-        attention = problems.count { it.state == TrackerState.ATTENTION }
+        checking = problems.count { it.state == TrackerState.SUSPECTED }
+        mode = problems.count { it.state == TrackerState.MODE }
         offline = problems.count { it.state == TrackerState.OFFLINE } + silent
     }
 }
 
+/** Modes are set by someone or by the system, so they are not faults: violet to orange, apart from the status colours. */
 @Composable
-private fun look(state: TrackerState) = when (state) {
-    TrackerState.ALARM -> Icons.Filled.Warning to criticalTint
-    TrackerState.ATTENTION -> Icons.Filled.Info to warningTint
+internal fun modeTint(mode: String?): Color {
+    val dark = isSystemInDarkTheme()
+    return when (mode?.trim()?.uppercase()) {
+        "MM" -> if (dark) Color(0xFFC9A2FF) else Color(0xFF8E3FD1)       // violet
+        "SAM" -> if (dark) Color(0xFFF28CC8) else Color(0xFFC2338F)      // magenta
+        "WM" -> if (dark) Color(0xFFFF9E6B) else Color(0xFFD9541E)       // orange: the wind decided
+        else -> if (dark) Color(0xFFFF9DB5) else Color(0xFFD6456E)       // rose: any other mode, or none
+    }
+}
+
+/** Red only for a confirmed stop or the tracker's own alarm; yellow while the next reading has to confirm. */
+@Composable
+private fun look(state: TrackerState, mode: String? = null) = when (state) {
+    TrackerState.STOPPED, TrackerState.ALARM -> Icons.Filled.Warning to criticalTint
+    TrackerState.SUSPECTED -> Icons.Filled.Info to warningTint
+    TrackerState.MODE -> Icons.Filled.Settings to modeTint(mode)
     TrackerState.OFFLINE -> Icons.Filled.Clear to neutralTint
     TrackerState.TRACKING -> Icons.Filled.CheckCircle to okTint
 }
@@ -166,9 +189,14 @@ internal fun TrackersTab(api: Api) {
                 ) {
                     val cell = if (large) Modifier.weight(1f) else Modifier
                     Count("Tracking", fleet.tracking, TrackerState.TRACKING, cell)
-                    Count("Alarm", fleet.alarm, TrackerState.ALARM, cell)
-                    Count("Attention", fleet.attention, TrackerState.ATTENTION, cell)
+                    Count("Stopped", fleet.stopped + fleet.alarm, TrackerState.STOPPED, cell)
+                    Count("Checking", fleet.checking, TrackerState.SUSPECTED, cell)
                     Count("Offline", fleet.offline, TrackerState.OFFLINE, cell)
+                }
+                // Modes are named one by one, each in its colour, only when some tracker is in one.
+                val modes = fleet.all.filter { it.state == TrackerState.MODE }.groupBy { it.tracker.mode?.trim().orEmpty().ifEmpty { "No mode" } }
+                if (modes.isNotEmpty()) FlowRow(Modifier.alpha(dim), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                    for ((name, rows) in modes.toSortedMap()) IconLabel(Icons.Filled.Settings, modeTint(rows.first().tracker.mode), "${rows.size} $name")
                 }
                 val heartbeat = secondsAgo(link.value?.lastHeartbeat.text)
                 // Not a second "old" line under the first one, when the whole link is silent.
@@ -236,8 +264,8 @@ private fun TrackerRow(row: Row1, old: Boolean, onClick: () -> Unit) {
             Column(Modifier.weight(1f)) {
                 Text(t.name, style = MaterialTheme.typography.titleSmall)
                 if (t.unit.isNotEmpty()) Text(t.unit, style = MaterialTheme.typography.bodySmall, color = muted)
-                val (icon, tint) = look(row.state)
-                IconLabel(icon, tint, trackerText(row.state, t.mode))
+                val (icon, tint) = look(row.state, t.mode)
+                IconLabel(icon, tint, trackerText(row.state, t.mode, offTarget(t.actual, t.target)))
                 Text("Updated ${clock(t.lastUpdate) ?: "—"}", style = MaterialTheme.typography.bodySmall, color = muted)
             }
             Column(horizontalAlignment = Alignment.End) {
@@ -255,6 +283,8 @@ private val NCUS = listOf("NCU 1" to 1..121, "NCU 2" to 122..243, "NCU 3" to 244
 @Composable
 private fun NcuLeds(name: String, range: IntRange, byNumber: Map<Int, Row1>, modifier: Modifier, onPick: (Row1) -> Unit) {
     val tints = TrackerState.entries.associateWith { look(it).second }
+    val modeTints = range.mapNotNull { byNumber[it] }.filter { it.state == TrackerState.MODE }
+        .map { it.tracker.mode }.distinct().associateWith { modeTint(it) }
     val states = range.map { byNumber[it]?.state ?: TrackerState.OFFLINE }
     val problems = states.count { it != TrackerState.TRACKING }
     val counts = if (problems == 0) "all tracking" else TrackerState.entries.filter { it != TrackerState.TRACKING }
@@ -280,7 +310,14 @@ private fun NcuLeds(name: String, range: IntRange, byNumber: Map<Int, Row1>, mod
             ) {
                 val side = size.width / cols
                 states.forEachIndexed { i, state ->
-                    drawCircle(tints.getValue(state), side * 0.32f, Offset((i % cols + 0.5f) * side, (i / cols + 0.5f) * side))
+                    val centre = Offset((i % cols + 0.5f) * side, (i / cols + 0.5f) * side)
+                    val r = side * 0.32f
+                    when (state) {  // shape as well as colour: a square is stopped, a ring is waiting for the next reading
+                        TrackerState.STOPPED, TrackerState.ALARM -> drawRect(tints.getValue(state), centre - Offset(r, r), Size(2 * r, 2 * r))
+                        TrackerState.SUSPECTED -> drawCircle(tints.getValue(state), r * 0.8f, centre, style = Stroke(r * 0.45f))
+                        TrackerState.MODE -> drawCircle(modeTints[byNumber[range.first + i]?.tracker?.mode] ?: tints.getValue(state), r, centre)
+                        else -> drawCircle(tints.getValue(state), r, centre)
+                    }
                 }
             }
         }

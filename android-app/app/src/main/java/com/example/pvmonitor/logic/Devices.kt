@@ -22,7 +22,9 @@ const val TRACKER_OFFLINE_S = 60 * 60L // the site sends about every 30 min
 const val TRACKER_OFF_TARGET_DEG = 6.0
 
 /** Declared worst first: the order of the problem list. */
-enum class TrackerState(val label: String) { ALARM("Alarm"), ATTENTION("Attention"), OFFLINE("Offline"), TRACKING("Tracking") }
+enum class TrackerState(val label: String) {
+    STOPPED("Stopped"), ALARM("Alarm"), SUSPECTED("Checking"), MODE("Other mode"), OFFLINE("Offline"), TRACKING("Tracking")
+}
 
 /** As the server's get_stopped_trackers: white is an empty alarm cell. Grey is the web dashboard's own addition. */
 private val HEALTHY_ALARMS = setOf("", "none", "normal", "ok", "green", "white", "blue_ok", "grey")
@@ -30,31 +32,44 @@ private val HEALTHY_ALARMS = setOf("", "none", "normal", "ok", "green", "white",
 private fun modeOf(mode: String?) = mode?.trim()?.uppercase().orEmpty()
 
 /**
- * Offline: nothing for over an hour. Alarm: any indicator not in [HEALTHY_ALARMS]. Attention: in AM but off its target, or in another mode.
+ * Offline: nothing for over an hour. Alarm: any indicator not in [HEALTHY_ALARMS]. Stopped: off its target on two
+ * readings without turning ([stop] "confirmed"). Checking: off its target, to be confirmed by the next reading.
+ * Mode: where it should be, but in a mode someone or the system set. The angle is judged in every mode: a
+ * tracker that does not reach its wind stow matters more than one that is late following the sun.
  */
 fun trackerState(
     alarm: String?, mode: String?, actual: Double?, target: Double?, lastUpdate: String?,
-    now: LocalDateTime = plantNow(),
+    now: LocalDateTime = plantNow(), stop: String = "",
 ): TrackerState {
     val age = secondsAgo(lastUpdate, now)
     return when {
         age == null || age > TRACKER_OFFLINE_S -> TrackerState.OFFLINE
         alarm?.trim()?.lowercase().orEmpty() !in HEALTHY_ALARMS -> TrackerState.ALARM
-        modeOf(mode) != "AM" -> TrackerState.ATTENTION
-        actual != null && target != null && abs(actual - target) > TRACKER_OFF_TARGET_DEG -> TrackerState.ATTENTION
+        stop == "confirmed" -> TrackerState.STOPPED
+        stop == "suspected" -> TrackerState.SUSPECTED
+        // a server that does not judge: off target is a suspicion, never a stop
+        stop.isEmpty() && actual != null && target != null && abs(actual - target) > TRACKER_OFF_TARGET_DEG -> TrackerState.SUSPECTED
+        modeOf(mode) != "AM" -> TrackerState.MODE
         else -> TrackerState.TRACKING
     }
 }
 
-/** What a row says: an attention row says why. */
-fun trackerText(state: TrackerState, mode: String?): String {
-    val m = modeOf(mode)
-    if (state != TrackerState.ATTENTION) return "${state.label} · ${mode?.trim().orEmpty().ifEmpty { "—" }}"
-    return when (m) {
-        "AM" -> "Off target"
-        "WM" -> "Wind stow"
-        "" -> "No mode"
-        else -> "${mode!!.trim()} mode"
+/** How far from its target, in whole degrees; null without both angles. */
+fun offTarget(actual: Double?, target: Double?): Int? =
+    if (actual == null || target == null) null else Math.round(abs(actual - target)).toInt()
+
+/** What a row says: why it is not simply tracking. */
+fun trackerText(state: TrackerState, mode: String?, off: Int? = null): String {
+    val by = off?.let { " by $it°" }.orEmpty()
+    return when (state) {
+        TrackerState.STOPPED -> "Stopped · off target$by"
+        TrackerState.SUSPECTED -> "Off target$by · checking the next reading"
+        TrackerState.MODE -> when (modeOf(mode)) {
+            "WM" -> "Wind stow"
+            "" -> "No mode"
+            else -> "${mode!!.trim()} mode"
+        }
+        else -> "${state.label} · ${mode?.trim().orEmpty().ifEmpty { "—" }}"
     }
 }
 

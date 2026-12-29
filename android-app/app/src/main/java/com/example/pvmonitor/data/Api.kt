@@ -147,8 +147,13 @@ class Api(private val session: Session) {
 
     suspend fun reads(): ApiResult<PlantReads> = call("api/mobile/read", PlantReads.serializer())
 
+    /** With the server's stopped verdict; a server that does not have that page yet gives the plain list. */
     suspend fun trackers(): ApiResult<List<Tracker>> =
-        call("api/trackers", ListSerializer(JsonElement.serializer())).map(::trackersOf)
+        when (val judged = call("api/mobile/trackers", TrackerRows.serializer())) {
+            is ApiResult.Ok -> ApiResult.Ok(trackersOf(judged.value.rows))
+            is ApiResult.Failed -> call("api/trackers", ListSerializer(JsonElement.serializer())).map(::trackersOf)
+            else -> judged.map { emptyList() }
+        }
 
     /** Large: parsed off the main thread. */
     suspend fun trackerHistory(): ApiResult<TrackerHistory> =

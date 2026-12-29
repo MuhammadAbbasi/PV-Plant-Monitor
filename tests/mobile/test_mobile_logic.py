@@ -10,7 +10,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 
 from mobile_logic import (SLOT_TIMES, LoginLimiter, TtlCache, bucket_5min, client_key, day_slots, dedupe_alerts,
                           heat_row, logger_source,
-                          mask_settings, read_settings, write_settings, alert_class, alert_key, handled, inverter_totals, merge_power, minute_of, newest_slot, normalize_alert, num, plant_state, power_limit_alerts,
+                          mask_settings, read_settings, write_settings, alert_class, alert_key, handled, tracker_stop, inverter_totals, merge_power, minute_of, newest_slot, normalize_alert, num, plant_state, power_limit_alerts,
                           sort_alerts, source_string, strip_masked, to_iso, unless_missing)
 
 
@@ -42,6 +42,15 @@ def test_alert_class_and_marks():
     assert handled(alert, {alert_key(alert): mark}, datetime(2026, 1, 2, 13, 0)) is None    # postponement over
     assert handled({**alert, "trip_time": "2026-01-02T11:50:00"}, {alert_key(alert): mark}, now) is None   # tripped again
     assert handled(alert, {}, now) is None
+
+
+def test_tracker_stop():
+    assert tracker_stop(30.0, 33.0, (10.0, 20.0), 6.0) == "none"                # within range, whatever came before
+    assert tracker_stop(10.0, 30.0, None, 6.0) == "suspected"                   # first reading off target
+    assert tracker_stop(10.0, 30.0, (10.0, 12.0), 6.0) == "suspected"           # was fine a reading ago
+    assert tracker_stop(10.4, 30.0, (10.0, 22.0), 6.0) == "confirmed"           # off twice and did not turn
+    assert tracker_stop(18.0, 30.0, (10.0, 22.0), 6.0) == "suspected"           # off twice but turning: catching up
+    assert tracker_stop(None, 30.0, (10.0, 22.0), 6.0) == "none"                # no angle, nothing to judge
 
 
 def test_plant_state():

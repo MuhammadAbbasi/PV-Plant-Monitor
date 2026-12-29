@@ -251,7 +251,12 @@ data class Tracker(
     val alarm: String?,
     val mode: String?,
     val lastUpdate: String?,
+    /** The server's verdict: none | suspected | confirmed; empty from a server that does not judge. */
+    val stop: String = "",
 )
+
+@Serializable
+data class TrackerRows(val rows: List<JsonElement> = emptyList())
 
 internal fun trackersOf(rows: List<JsonElement>): List<Tracker> = rows.mapIndexed { i, row ->
     val f = row.fields
@@ -267,6 +272,7 @@ internal fun trackersOf(rows: List<JsonElement>): List<Tracker> = rows.mapIndexe
         unit = trackerUnit(ncu, tcu),
         actual = f["actual_angle"].number, target = f["target_angle"].number,
         alarm = f["alarm"].text, mode = f["mode"].text, lastUpdate = f["last_update"].text,
+        stop = f["stop"].text.orEmpty(),
     )
 }.distinctBy { it.key } // the server's primary key; a repeat would crash the list
 

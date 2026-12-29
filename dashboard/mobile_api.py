@@ -18,7 +18,7 @@ from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 
-from dashboard.mobile_logic import (SLOT_TIMES, TtlCache, alert_class, alert_key, day_slots, handled, inverter_totals, dedupe_alerts, heat_row, logger_source,
+from dashboard.mobile_logic import (SLOT_TIMES, TtlCache, alert_class, alert_key, day_slots, handled, inverter_totals, tracker_stop, dedupe_alerts, heat_row, logger_source,
                                     keep_strings, merge_power, minute_of, newest_slot, normalize_alert, num, plant_state,
                                     power_limit_alerts, string_verdicts, to_iso, unless_missing)
 from plants import plant_name
@@ -955,6 +955,31 @@ async def get_strings(plant: Optional[str] = None, date: Optional[str] = None):
 
 
 # ── /refetch (on-demand VCOM extraction) ─────────────────────────────────────
+def _trackers() -> list[dict]:
+    """Every tracker's latest reading, as /api/trackers gives it, plus "stop" (see tracker_stop) and the limit used."""
+    from db.db_manager import get_all_tracker_status, get_data_conn
+    from processor_watchdog_final import load_user_settings
+    limit = float(_try("tracker limit", {}, lambda: load_user_settings().get("thresholds") or {}).get("tracker_deviation") or 6.0)
+    rows = get_all_tracker_status()
+    since = (datetime.now() - timedelta(hours=6)).isoformat()
+    history = get_data_conn().execute(
+        "SELECT ncu_id, tcu_id, timestamp, actual_angle, target_angle FROM tracker_history "
+        "WHERE timestamp >= ? ORDER BY timestamp DESC", (since,)).fetchall()
+    before: dict[tuple, tuple] = {}
+    newest = {(r.get("ncu_id"), r.get("tcu_id")): str(r.get("last_update") or "") for r in rows}
+    for ncu, tcu, ts, actual, target in history:        # newest first: the first one older than the latest reading
+        if (ncu, tcu) not in before and str(ts) < newest.get((ncu, tcu), ""):
+            before[(ncu, tcu)] = (actual, target)
+    return [{**r, "stop": tracker_stop(num(r.get("actual_angle")), num(r.get("target_angle")),
+                                       before.get((r.get("ncu_id"), r.get("tcu_id"))), limit), "limit_deg": limit}
+            for r in rows]
+
+
+@router.get("/trackers")
+async def get_trackers():
+    return JSONResponse(await asyncio.to_thread(_cached, LIVE_CACHE, ("trackers",), lambda: {"rows": _trackers()}))
+
+
 @router.post("/refetch")
 async def start_refetch(request: Request, plant: Optional[str] = None):
     """Runs the web dashboard's own trigger routes. Both answer 400 when an extraction is already running."""

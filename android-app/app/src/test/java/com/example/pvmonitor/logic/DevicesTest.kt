@@ -31,13 +31,23 @@ class DevicesTest {
         for (healthy in listOf(null, "", " ", "none", "Normal", "OK", "white", "BLUE_OK", "grey")) {
             assertEquals(healthy, TrackerState.TRACKING, state(healthy, "AM", fresh))
         }
-        assertEquals(TrackerState.ATTENTION, state("white", "No State", fresh))
+        assertEquals(TrackerState.MODE, state("white", "No State", fresh))
         assertEquals(TrackerState.ALARM, state("blue", "AM", fresh))
-        assertEquals(TrackerState.ATTENTION, state("green", "AM", fresh, 93.9))
-        assertEquals(TrackerState.ATTENTION, state("green", "WM", fresh))
-        assertEquals("Off target", trackerText(TrackerState.ATTENTION, "AM"))
-        assertEquals("Wind stow", trackerText(TrackerState.ATTENTION, "WM"))
-        assertEquals("SAM mode", trackerText(TrackerState.ATTENTION, "SAM"))
+        assertEquals(TrackerState.SUSPECTED, state("green", "AM", fresh, 93.9))    // an old server: a suspicion only
+        assertEquals(TrackerState.MODE, state("green", "WM", fresh))
+        // The server's verdict decides, in every mode; an alarm or silence still comes first.
+        fun judged(stop: String, mode: String = "AM", alarm: String = "green", at: String? = fresh) =
+            trackerState(alarm, mode, 60.0, 100.0, at, now, stop)
+        assertEquals(TrackerState.STOPPED, judged("confirmed"))
+        assertEquals(TrackerState.STOPPED, judged("confirmed", "WM"))
+        assertEquals(TrackerState.SUSPECTED, judged("suspected", "SAM"))
+        assertEquals(TrackerState.TRACKING, judged("none"))                        // the server's limit, not the phone's 6°
+        assertEquals(TrackerState.ALARM, judged("confirmed", alarm = "red"))
+        assertEquals(TrackerState.OFFLINE, judged("confirmed", at = null))
+        assertEquals("Stopped · off target by 40°", trackerText(TrackerState.STOPPED, "AM", offTarget(60.0, 100.0)))
+        assertEquals("Off target · checking the next reading", trackerText(TrackerState.SUSPECTED, "AM"))
+        assertEquals("Wind stow", trackerText(TrackerState.MODE, "WM"))
+        assertEquals("SAM mode", trackerText(TrackerState.MODE, "SAM"))
         assertEquals("Alarm · AM", trackerText(TrackerState.ALARM, "AM"))
     }
 
