@@ -112,6 +112,9 @@ class Api(private val session: Session) {
     suspend fun heatmap(plant: String, date: String): ApiResult<HeatmapResponse> =
         call("api/mobile/heatmap", HeatmapResponse.serializer(), "plant" to plant, "date" to date)
 
+    suspend fun inverters(plant: String, date: String): ApiResult<InvertersResponse> =
+        call("api/mobile/inverters", InvertersResponse.serializer(), "plant" to plant, "date" to date)
+
     suspend fun sensors(plant: String, date: String): ApiResult<SensorsResponse> =
         call("api/mobile/sensors", SensorsResponse.serializer(), "plant" to plant, "date" to date)
 

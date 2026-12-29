@@ -514,7 +514,7 @@ private fun DrawScope.labels(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun HeatmapLegend(logger: Boolean, modifier: Modifier = Modifier) {
+internal fun HeatmapLegend(logger: Boolean, top: Double, modifier: Modifier = Modifier) {
     val dark = isSystemInDarkTheme()
     val hatch = rememberHatch(dark)
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
@@ -522,10 +522,10 @@ internal fun HeatmapLegend(logger: Boolean, modifier: Modifier = Modifier) {
     val scale = remember { Brush.horizontalGradient(List(9) { Color(viridis(it / 8f)) }) }
     Column(modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
         FlowRow(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Column(Modifier.width(160.dp).semantics(mergeDescendants = true) { contentDescription = "Colour scale 0 to 1 kW per kWp" }) {
+            Column(Modifier.width(160.dp).semantics(mergeDescendants = true) { contentDescription = "Colour scale 0 to ${String.format(Locale.US, "%.2f", top)} kW per kWp, the highest of the day" }) {
                 Canvas(Modifier.size(160.dp, 8.dp)) { drawRect(scale) }
                 Row(Modifier.width(160.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-                    for (tick in listOf("0", "0.5", "1")) Text(tick, style = small, color = muted)
+                    for (tick in listOf(0.0, top / 2, top)) Text(String.format(Locale.US, if (tick == 0.0) "0" else "%.2f", tick), style = small, color = muted)
                 }
             }
             Text("kW/kWp", style = small, color = muted)

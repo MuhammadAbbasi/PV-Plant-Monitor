@@ -64,9 +64,22 @@ class PlantTest {
         )
         val lines = InverterLines(heat)
         assertEquals(listOf(90.0, 110.0), lines.median)
-        assertEquals("C", lines.ids[lines.lowest!!])        // D never reported: missing, not lowest
+        assertEquals("C", lines.ids[lines.outlier!!])        // D never reported: missing, not lowest
         assertEquals(1, lines.silent)
-        assertEquals("C" to 20.0, lines.lowestAt(1))
+        assertEquals("C" to 20.0, lines.outlierAt(1))
+        // Temperature: the hot one. A limit: the one that is not where the others are, and nobody when they agree.
+        val rows = listOf(listOf(30.0, 31.0), listOf(30.0, 45.0), listOf(29.0, 31.0))
+        val hot = InverterLines(listOf("A", "B", "C"), rows, 2, "high")
+        assertEquals("B", hot.ids[hot.outlier!!])
+        assertEquals("B" to 45.0, hot.outlierAt(1))
+        val limit = InverterLines(listOf("A", "B", "C"), listOf(listOf(87.6), listOf(87.6), listOf(100.0)), 1, "differs")
+        assertEquals("C" to 100.0, limit.outlierAt(0))
+        assertEquals(null, InverterLines(listOf("A", "B"), listOf(listOf(87.6), listOf(87.6)), 1, "differs").outlier)
+        // The axis starts at 0 unless everything is in the top half; insulation is read on decades.
+        assertEquals(0.0, Axis(5.0, 38.0, false).bottom, 0.0)
+        assertEquals(80.0, Axis(87.6, 100.0, false).bottom, 0.0)
+        assertEquals(10.0 to 100_000.0, Axis(43.0, 20_000.0, true).let { it.bottom to it.top })
+        assertEquals(0.5f, Axis(10.0, 1000.0, true).at(100.0), 1e-6f)
         val chart = ChartResponse(date = "2026-03-01", time = listOf("09:55", "10:00", "10:05"), poaWm2 = listOf(1.0, 500.0, null))
         assertEquals(listOf(500.0, null), poaFor(heat, chart))
         assertEquals(null, poaFor(heat, chart.copy(date = "2026-02-28")))  // another day's irradiance is not drawn

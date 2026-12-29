@@ -55,6 +55,18 @@ class HeatmapTest {
         assertNull(medianDeviation(night, 0, 0))
     }
 
+    @Test fun colourScale_followsTheDaysHighest() {
+        val dull = HeatmapResponse(
+            time = listOf("12:00", "12:05"), inverters = listOf(HeatmapInverter("a", 100.0), HeatmapInverter("b", 100.0)),
+            kw = mapOf("a" to listOf(30.0, 15.0), "b" to listOf(null, 0.0)),
+        )
+        assertEquals(0.3, heatTop(dull), 1e-9)
+        assertArrayEquals(
+            intArrayOf(viridis(1f), viridis(0.5f), 4, viridis(0f)), heatmapPixels(dull, listOf(0, 1), false, Palette(1, 2, 3, 4)),
+        )
+        assertEquals(1.0, heatTop(dull.copy(kw = emptyMap())), 0.0)
+    }
+
     @Test fun pixels_neverPaintNullAsZero() {
         val p = Palette(1, 2, 3, 4)
         assertArrayEquals(intArrayOf(viridis(0f), 4, 4, 4), heatmapPixels(data, listOf(1, 3), false, p))

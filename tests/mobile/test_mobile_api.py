@@ -293,6 +293,40 @@ def test_heatmap_plant1():
         check_shape(h)
         assert h["time"] == [] and h["state"] == "nodata" and h["source"]["TX1-01"] == ""
 
+def test_inverter_metrics():
+    setup()
+    SUN[:] = [7.12, 16.48]
+    DB._load_wide_metric = lambda table, day: Frame({
+        "Ora": [10.0, 10.05], "Potenza AC (INV TX1-01) [W]": [10000.0, 30000.0]}) if table == "potenza_ac" else Frame({
+        "Ora": [10.0], "Temperatura inverter (INV TX1-01) [°C]": [41.0], "Temperatura ambiente [°C]": [9.0]})
+    import sqlite3
+    with tempfile.TemporaryDirectory() as tmp:
+        api.LIMIT_HISTORY_DB = Path(tmp) / "h.db"
+        m = {x["key"]: x for x in api._inverter_metrics("plant1", "2026-01-02")["metrics"]}
+        assert m["temp"]["values"] == {"TX1-01": [41.0, None]} and "limit" not in m     # no logger history: VCOM
+        conn = sqlite3.connect(api.LIMIT_HISTORY_DB)
+        conn.execute("CREATE TABLE power_limit_history (ts, inverter_id, ratio_pct, enabled, kw, running, "
+                     "device_status, insulation_kohm, temperature_c)")
+        conn.executemany("INSERT INTO power_limit_history VALUES (?,?,?,1,?,?,?,?,?)", [
+            ("2026-01-02T09:55:10", "TX1-01", 100.0, 0.0, 0, "Standby", 20000.0, 12.0),
+            ("2026-01-02T10:05:10", "TX1-01", 87.6, 30.0, 1, "On-grid Operation", 53.0, 35.0),
+            ("2026-01-02T10:05:10", "TX9-99", 87.6, 30.0, 1, "x", 53.0, 35.0),         # not an inverter of the plant
+            ("2026-01-03T10:05:10", "TX1-01", 50.0, 30.0, 1, "x", 1.0, 1.0)])           # another day
+        conn.commit(); conn.close()
+        r = api._inverter_metrics("plant1", "2026-01-02")
+        m = {x["key"]: x for x in r["metrics"]}
+        assert r["time"] == ["09:55", "10:00", "10:05"] and r["status"] == {"TX1-01": "On-grid Operation"}
+        assert m["power"]["values"]["TX1-01"] == [None, 10.0, 30.0]
+        assert m["limit"]["values"] == {"TX1-01": [None, None, 87.6]}                   # standby ratio is no value
+        assert m["temp"]["values"]["TX1-01"] == [12.0, None, 35.0] and m["iso"]["values"]["TX1-01"] == [20000.0, None, 53.0]
+        assert m["iso"]["reference"] == 50 and "dc" not in m
+    MAM.load_config = lambda: {"capacity_kwp": 700.0, "transformers": [{"inverters": [{"id": "1.1", "dc_kwp": 350.0}]}]}
+    MAM.get_metric_table = lambda day, metric: (
+        {"10:00": {"1.1:1": 3.0, "1.1:2": 4.5, "1.1": 99.0}} if metric == "Corrente DC" else {"10:00": {"1.1": 100.0}})
+    m = {x["key"]: x for x in api._inverter_metrics("plant2", "2026-01-02")["metrics"]}
+    assert m["dc"]["values"] == {"1.1": [7.5]} and set(m) == {"power", "dc"}
+
+
 def test_strings():
     setup()
     DB.get_latest_string_telemetry = lambda day: {"latest_ora": "11:40", "inverters": {"TX1-01": [

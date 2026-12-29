@@ -7,6 +7,7 @@ A plant whose data cannot be read is answered as "nodata"; it never fails the wh
 import asyncio
 import json
 import logging
+import sqlite3
 import threading
 from collections import Counter
 from datetime import date as Date
@@ -26,6 +27,8 @@ logger = logging.getLogger(__name__)
 
 ROOT = Path(__file__).resolve().parent.parent
 POWER_LIMIT_FILE = ROOT / "db" / "power_limit.json"
+LIMIT_HISTORY_DB = ROOT / "db" / "power_limit_history.db"   # Logger4000 readings per inverter, about every 5 minutes
+ISO_ALARM_KOHM = 50                                         # the watchdog's insulation alarm threshold
 PLANT1_BUSY = ROOT / ".extraction_busy"         # written by vcom_monitor.py while it extracts
 REFETCH_ETA_S = {"plant1": 120, "plant2": 30}
 HEATMAP_MARGIN_MIN = 90      # calculate_sunrise is up to 1 h late in March and late October (summer time)
@@ -494,6 +497,100 @@ def _heatmap(pid: str, day: str) -> dict:
 @router.get("/heatmap")
 async def get_heatmap(plant: Optional[str] = None, date: Optional[str] = None):
     return _reply(await asyncio.to_thread(_cached_day, "heatmap", _heatmap, plant, date))
+
+
+# ── /inverters ───────────────────────────────────────────────────────────────
+def _logger_day(day: str) -> tuple[dict[str, dict[str, list]], dict[str, str]]:
+    """({limit|temp|iso: {inverter: 288 slots}}, {inverter: last device status}) from the Logger4000 history.
+    The limit ratio of an inverter that is not running is not applied, so it is no value."""
+    out, status = {"limit": {}, "temp": {}, "iso": {}}, {}
+    if not LIMIT_HISTORY_DB.exists():
+        return out, status
+    conn = sqlite3.connect(LIMIT_HISTORY_DB, timeout=5)     # only ever read here
+    try:
+        rows = conn.execute(
+            "SELECT ts, inverter_id, ratio_pct, kw, running, temperature_c, insulation_kohm, device_status "
+            "FROM power_limit_history WHERE ts >= ? AND ts < ? ORDER BY ts", (day, day + "T99")).fetchall()
+    finally:
+        conn.close()
+    for ts, inv, ratio, kw, running, temp, iso, state in rows:
+        if (minute := minute_of(ts[11:16])) is None:
+            continue
+        on = bool(running) if running is not None else (num(kw) or 0) > 0
+        for key, value in (("limit", ratio if on else None), ("temp", temp), ("iso", iso)):
+            if (v := num(value)) is not None:
+                out[key].setdefault(inv, [None] * 288)[minute // 5] = round(v, 1)
+        if state:
+            status[inv] = state
+    return out, status
+
+
+def _vcom_inverter_columns(table: str, day: str) -> dict[str, list]:
+    """{inverter: 288 slots} of a VCOM table whose columns name the inverter as "(INV TX1-01)"."""
+    df = _wide(table, day)
+    if df is None or "Ora" not in df.columns:
+        return {}
+    oras = df["Ora"].tolist()
+    return {c[c.index("(INV ") + 5:c.index(")", c.index("(INV "))]: day_slots(oras, df[c].tolist())
+            for c in df.columns if "(INV " in c and ")" in c[c.index("(INV "):]}
+
+
+def _plant2_dc(day: str) -> dict[str, list]:
+    """{inverter: 288 slots of the summed MPPT currents}; the table's columns are "inverter:mppt"."""
+    from plants.plant2.db import get_metric_table
+    table = get_metric_table(day, "Corrente DC")
+    sums: dict[str, dict] = {}
+    for ora, row in table.items():
+        for col, amps in row.items():
+            if ":" in col and (a := num(amps)) is not None:
+                day_row = sums.setdefault(col.split(":")[0], {})
+                day_row[ora] = day_row.get(ora, 0) + a
+    return {inv: day_slots(list(v), list(v.values())) for inv, v in sums.items()}
+
+
+def _inverter_metrics(pid: str, day: str) -> dict:
+    """Every per-inverter series of the day on one time axis. A metric nobody has a value for is left out."""
+    heat = _heatmap(pid, day)
+    at = {t: i for i, t in enumerate(SLOT_TIMES)}
+    power = {}
+    for inv, values in heat["kw"].items():
+        row = power[inv] = [None] * 288
+        for t, v in zip(heat["time"], values):
+            row[at[t]] = v
+    logged, status = {"limit": {}, "temp": {}, "iso": {}}, {}
+    if pid == "plant1":
+        logged, status = _try("logger history", (logged, status), _logger_day, day)
+        for key, table in (("temp", "temperatura"), ("iso", "resistenza_isolamento")):
+            if not logged[key]:             # days before the logger history: what VCOM has
+                logged[key] = _try(f"vcom {table}", {}, _vcom_inverter_columns, table, day)
+    dc = _try("plant2 dc", {}, _plant2_dc, day) if pid == "plant2" else {}
+    limit = None
+    if pid == "plant1" and day == _today():
+        limit = _try("limit", None, lambda: num(json.loads(POWER_LIMIT_FILE.read_text("utf-8"))["latest"].get("ppc_limit_pct")))
+    # worst: which side of the others is the bad one. reference: a line to read the values against.
+    metrics = [
+        {"key": "power", "name": "AC power", "unit": "kW", "worst": "low", "values": power},
+        {"key": "limit", "name": "Power limit", "unit": "%", "worst": "differs", "reference": limit, "values": logged["limit"]},
+        {"key": "temp", "name": "Temperature", "unit": "°C", "worst": "high", "values": logged["temp"]},
+        {"key": "iso", "name": "Insulation", "unit": "kΩ", "worst": "low", "log": True, "reference": ISO_ALARM_KOHM,
+         "values": logged["iso"]},
+        {"key": "dc", "name": "DC current", "unit": "A", "worst": "low", "values": dc},
+    ]
+    ids = {i["id"] for i in heat["inverters"]}
+    for m in metrics:
+        m["values"] = {inv: row for inv, row in m["values"].items() if inv in ids and newest_slot(row) is not None}
+    metrics = [m for m in metrics if m["values"]]
+    used = [s for m in metrics for row in m["values"].values() for s, v in enumerate(row) if v is not None]
+    first, last = (min(used), max(used)) if used else (0, -1)
+    for m in metrics:
+        m["values"] = {inv: row[first:last + 1] for inv, row in m["values"].items()}
+    return {"plant": pid, "date": day, "time": SLOT_TIMES[first:last + 1], "inverters": heat["inverters"],
+            "metrics": metrics, "status": {i: s for i, s in status.items() if i in ids}, "state": heat["state"]}
+
+
+@router.get("/inverters")
+async def get_inverters(plant: Optional[str] = None, date: Optional[str] = None):
+    return _reply(await asyncio.to_thread(_cached_day, "inverters", _inverter_metrics, plant, date))
 
 
 # ── /energy ──────────────────────────────────────────────────────────────────

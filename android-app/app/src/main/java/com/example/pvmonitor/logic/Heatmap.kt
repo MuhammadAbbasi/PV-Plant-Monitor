@@ -9,6 +9,11 @@ fun cellPower(data: HeatmapResponse, inverter: Int, slot: Int): Double? {
     return data.kw[inv.id]?.getOrNull(slot)?.let { it / kwp }
 }
 
+/** Top of the colour scale: the day's highest specific power, so a dull winter day still uses every colour. */
+fun heatTop(data: HeatmapResponse): Double =
+    data.inverters.indices.maxOfOrNull { i -> data.time.indices.maxOfOrNull { cellPower(data, i, it) ?: 0.0 } ?: 0.0 }
+        ?.takeIf { it > 0 } ?: 1.0
+
 fun sourceChar(data: HeatmapResponse, inverter: Int, slot: Int): Char =
     data.inverters.getOrNull(inverter)?.let { data.source[it.id]?.getOrNull(slot) } ?: '-'
 
@@ -60,6 +65,7 @@ class Palette(val vcom: Int, val logger: Int, val none: Int, val hole: Int)
 /** One ARGB pixel per cell, row by row in [order]; columns are slots. */
 fun heatmapPixels(data: HeatmapResponse, order: List<Int>, showSource: Boolean, palette: Palette): IntArray {
     val cols = data.time.size
+    val top = heatTop(data)
     return IntArray(order.size * cols) {
         val inverter = order[it / cols]
         val slot = it % cols
@@ -70,7 +76,7 @@ fun heatmapPixels(data: HeatmapResponse, order: List<Int>, showSource: Boolean, 
                 else -> palette.none
             }
         } else {
-            cellPower(data, inverter, slot)?.let { v -> viridis(v.toFloat()) } ?: palette.hole
+            cellPower(data, inverter, slot)?.let { v -> viridis((v / top).toFloat()) } ?: palette.hole
         }
     }
 }

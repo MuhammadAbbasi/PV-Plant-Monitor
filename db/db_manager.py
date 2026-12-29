@@ -2049,16 +2049,14 @@ def resolve_tracker_id(ncu, tcu) -> int:
         if tmap and (ncu_num, tcu_num) in tmap:
             return tmap[(ncu_num, tcu_num)]
 
-        # Fallback if map unavailable
-        if ncu_num == 1:
-            return tcu_num
-        elif ncu_num == 2:
-            return 123 + tcu_num
-        elif ncu_num == 3:
-            return 246 + tcu_num
-        return 0
+        return 0  # never computed: TCU 74 of NCU 1 is tracker 29
     except Exception:
         return 0
+
+def tracker_number(ncu, tcu, read_no) -> int:
+    """Tracker number (1-370) of a unit: the surveyed NCU/TCU map, else the number read on SCADA, else 0."""
+    read = re.search(r'(\d+)', str(read_no or ""))
+    return resolve_tracker_id(ncu, tcu) or (int(read.group(1)) if read else 0)
 
 def save_tracker_data(records: list) -> None:
     """Batch upsert tracker records into the database and prune stale records older than 24/36 hours."""
@@ -2100,7 +2098,7 @@ def save_tracker_data(records: list) -> None:
                     logger.warning(f"Skipping invalid tracker record: {ncu} {tcu} (NCU03 limit is 127)")
                     continue
                 
-                tno = str(re.search(r'(\d+)', str(r.get("tracker_no"))).group(1)) if r.get("tracker_no") and re.search(r'(\d+)', str(r.get("tracker_no"))) else str(resolve_tracker_id(ncu, tcu))
+                tno = f"{tracker_number(ncu, tcu, r.get('tracker_no')):03d}"
                 processed_records.append((
                     ncu,
                     tcu,
@@ -2146,8 +2144,7 @@ def save_tracker_slot(records: list, timestamp: str) -> tuple:
         raise ValueError("older than the 36 h tracker history")
     rows = []
     for r in records:
-        tno = re.search(r'(\d+)', str(r.get("tracker_no") or ""))
-        rows.append((r.get("ncu"), r.get("tcu"), tno.group(1) if tno else str(resolve_tracker_id(r.get("ncu"), r.get("tcu"))),
+        rows.append((r.get("ncu"), r.get("tcu"), f"{tracker_number(r.get('ncu'), r.get('tcu'), r.get('tracker_no')):03d}",
                      r.get("target_angle"), r.get("actual_angle"), r.get("alarm"), r.get("mode")))
     conn = get_data_conn()
     iso = ts.isoformat()
@@ -2194,13 +2191,8 @@ def get_tracker_history_compact() -> dict:
         trackers_data = {}
         
         for timestamp, ncu_id, tcu_id, tracker_no, target_angle, actual_angle, alarm, mode in rows:
-            tid = None
-            if tracker_no and str(tracker_no).isdigit():
-                tid = int(tracker_no)
-            else:
-                tid = resolve_tracker_id(ncu_id, tcu_id)
-                
-            if not tid or tid == 0:
+            tid = tracker_number(ncu_id, tcu_id, tracker_no)
+            if not tid:
                 continue
                 
             tid_str = str(tid)
@@ -2266,12 +2258,7 @@ def _migrate_tracker_history_from_json() -> None:
                     continue
                     
                 for r in data:
-                    tracker_no_val = r.get("tracker_no")
-                    if tracker_no_val and re.search(r'(\d+)', str(tracker_no_val)):
-                        tracker_no_clean = str(re.search(r'(\d+)', str(tracker_no_val)).group(1))
-                    else:
-                        tracker_no_clean = str(resolve_tracker_id(r.get("ncu"), r.get("tcu")))
-                        
+                    tracker_no_clean = f"{tracker_number(r.get('ncu'), r.get('tcu'), r.get('tracker_no')):03d}"
                     all_records.append((
                         ts,
                         r.get("ncu"),

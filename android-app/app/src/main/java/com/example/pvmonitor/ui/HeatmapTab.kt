@@ -18,6 +18,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.FilterChip
+import com.example.pvmonitor.logic.heatTop
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -108,7 +109,7 @@ internal fun HeatmapTab(
                     fitRows = !fullScreen,
                 )
             }
-            HeatmapLegend(hasLogger(shown?.plant.orEmpty()))
+            HeatmapLegend(hasLogger(shown?.plant.orEmpty()), shown?.let(::heatTop) ?: 1.0)
         }
     }
     }

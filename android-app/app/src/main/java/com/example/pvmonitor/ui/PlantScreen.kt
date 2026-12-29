@@ -84,7 +84,7 @@ var chartFullScreen by mutableStateOf(false)
 @Composable
 fun PlantScreen(plantId: String, nav: NavController, api: Api, plants: Loaded<PlantsResponse>, refreshPlants: () -> Unit) {
     val tabs = listOfNotNull(
-        "Overview", "Heatmap",
+        "Overview", "Inverters", "Heatmap",
         "Trackers".takeIf { plantId == "plant1" }, "Strings".takeIf { plantId == "plant1" },
         "Sensors",
     )
@@ -192,6 +192,7 @@ fun PlantScreen(plantId: String, nav: NavController, api: Api, plants: Loaded<Pl
         }
         val plant = plants.value?.plants?.firstOrNull { it.id == plantId }
         when (tab) {
+            "Inverters" -> InvertersTab(api, plantId, date, today, onPrevious = { daysBack++ }, onNext = { daysBack-- })
             "Trackers" -> TrackersTab(api)
             "Strings" -> {
                 // Only for its inverter list, which hardly ever changes: the cached heatmap will do.

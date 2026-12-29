@@ -232,6 +232,7 @@ private fun TrackerRow(row: Row1, old: Boolean, onClick: () -> Unit) {
         Row(Modifier.heightIn(min = 48.dp).padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(t.name, style = MaterialTheme.typography.titleSmall)
+                if (t.unit.isNotEmpty()) Text(t.unit, style = MaterialTheme.typography.bodySmall, color = muted)
                 val (icon, tint) = look(row.state)
                 IconLabel(icon, tint, trackerText(row.state, t.mode))
                 Text("Updated ${clock(t.lastUpdate) ?: "—"}", style = MaterialTheme.typography.bodySmall, color = muted)
@@ -297,6 +298,7 @@ private fun HistorySheet(api: Api, tracker: Tracker, shared: Boolean, onDismiss:
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text("${tracker.name} · last 36 hours", style = MaterialTheme.typography.titleMedium)
+            if (tracker.unit.isNotEmpty()) Text(tracker.unit, style = MaterialTheme.typography.bodySmall)
             history.error?.let { ErrorBanner(it, refresh) }
             if (shared) Text("The site reports this tracker number twice: the history may mix two trackers.")
             val data = history.value
