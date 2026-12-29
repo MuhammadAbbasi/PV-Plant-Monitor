@@ -36,5 +36,10 @@ class PlantMapTest {
 
     @Test fun faultsListCriticalFirstAndLeaveTheHealthyOut() {
         assertEquals(listOf("I1", "T1"), faults(map).map { it.id })
+        // By category: a structure with a stopped tracker and healthy strings is a tracker fault only.
+        val stuck = row.copy(se = "ok", st = "warning")
+        val split = map.copy(rows = listOf(stuck), inverters = listOf(inv.copy(se = "critical")))
+        assertEquals(listOf("T1"), faults(split, "t").map { it.id })
+        assertEquals(listOf("I1"), faults(split, "e").map { it.id })
     }
 }

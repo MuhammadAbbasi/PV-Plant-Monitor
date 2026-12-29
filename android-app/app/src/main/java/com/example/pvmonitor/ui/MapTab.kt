@@ -20,6 +20,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -60,6 +61,7 @@ import com.example.pvmonitor.logic.hit
 import com.example.pvmonitor.logic.moved
 import com.example.pvmonitor.logic.on
 import com.example.pvmonitor.logic.plain
+import com.example.pvmonitor.logic.severity
 
 @Composable
 private fun tint(severity: String): Color = when (severity) {
@@ -98,6 +100,13 @@ internal fun MapTab(api: Api, plantId: String) {
         }
         var picked by rememberSaveable(plantId) { mutableStateOf<String?>(null) } // "i:" or "r:" and the id
         var view by remember(plantId) { mutableStateOf<MapView?>(null) }          // null: the whole plant
+        var category by rememberSaveable(plantId) { mutableStateOf("") }          // "": everything, "e", "t"
+        if (map.trackers) Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            for ((c, name) in listOf("" to "All", "e" to "Production", "t" to "Trackers")) {
+                val n = remember(map, c) { faults(map, c).size }
+                FilterChip(selected = category == c, onClick = { category = c }, label = { Text(if (n > 0) "$name · $n" else name) })
+            }
+        }
         val item = picked?.let { key -> (if (key[0] == 'i') map.inverters else map.rows).firstOrNull { it.id == key.drop(2) } }
         fun keyOf(i: MapItem) = (if (i.w == 0.0) "i:" else "r:") + i.id
 
@@ -106,7 +115,7 @@ internal fun MapTab(api: Api, plantId: String) {
         val height = box.height.toFloat()
         Box(Modifier.weight(1f).fillMaxWidth().clipToBounds().onSizeChanged { box = it }) {
             if (box.width > 0 && box.height > 0) Plan(
-                map, view ?: fit(map, width, height), item,
+                map, view ?: fit(map, width, height), item, category,
                 Modifier.fillMaxSize()
                     .pointerInput(map.plant, width, height) {
                         detectTransformGestures { centroid, pan, zoom, _ ->
@@ -124,14 +133,14 @@ internal fun MapTab(api: Api, plantId: String) {
         Surface(tonalElevation = 2.dp) {
             Box(Modifier.fillMaxWidth().heightIn(max = 260.dp)) {
                 if (item != null) Detail(item) { picked = null }
-                else FaultList(map) { picked = keyOf(it); view = (view ?: fit(map, width, height)).on(it, map, width, height) }
+                else FaultList(map, category) { picked = keyOf(it); view = (view ?: fit(map, width, height)).on(it, map, width, height) }
             }
         }
     }
 }
 
 @Composable
-private fun Plan(map: PlantMap, view: MapView, picked: MapItem?, modifier: Modifier) {
+private fun Plan(map: PlantMap, view: MapView, picked: MapItem?, category: String, modifier: Modifier) {
     val quiet = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.22f)
     val silent = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.09f)
     val warn = warningTint
@@ -141,16 +150,17 @@ private fun Plan(map: PlantMap, view: MapView, picked: MapItem?, modifier: Modif
     val ground = MaterialTheme.colorScheme.surface
     val measurer = rememberTextMeasurer()
     val label = MaterialTheme.typography.labelSmall.copy(color = ink)
-    val count = faults(map).size
+    val count = faults(map, category).size
     Canvas(modifier.semantics { contentDescription = "Plant map, $count faults. The list below names them." }) {
         val close = view.scale > fitScale(map, size.width, size.height) * 4 // labels only once they have room
         fun colour(s: String) = when (s) { "critical" -> crit; "warning" -> warn; "ok" -> quiet; else -> silent }
         // Healthy first, faults on top and never thinner than 3 dp: a single bad row is seen from the whole-plant view.
         for (faulty in listOf(false, true)) for (r in map.rows) {
-            if ((r.s == "critical" || r.s == "warning") != faulty) continue
+            val s = r.severity(category)
+            if ((s == "critical" || s == "warning") != faulty) continue
             val w = (r.w * view.scale).toFloat().coerceAtLeast(if (faulty) 3.dp.toPx() else 1f)
             val x = view.x(r.centreX(), size.width) - w / 2
-            drawRect(colour(r.s), Offset(x, view.y(r.y, size.height)), Size(w, (r.h * view.scale).toFloat().coerceAtLeast(1f)))
+            drawRect(colour(s), Offset(x, view.y(r.y, size.height)), Size(w, (r.h * view.scale).toFloat().coerceAtLeast(1f)))
         }
         for (t in map.transformers) {
             val c = Offset(view.x(t.x, size.width), view.y(t.y, size.height))
@@ -162,10 +172,11 @@ private fun Plan(map: PlantMap, view: MapView, picked: MapItem?, modifier: Modif
         }
         for (i in map.inverters) {
             val c = Offset(view.x(i.x, size.width), view.y(i.y, size.height))
-            val faulty = i.s == "critical" || i.s == "warning"
+            val s = if (category == "t") "ok" else i.s // inverters are only landmarks among the trackers
+            val faulty = s == "critical" || s == "warning"
             val r = (if (faulty) 6.dp else 4.dp).toPx()
             drawCircle(ground, r + 1.dp.toPx(), c)
-            if (i.s == "none") drawCircle(ink, r, c, style = Stroke(1.5.dp.toPx())) else drawCircle(if (faulty) colour(i.s) else ink, r, c)
+            if (s == "none") drawCircle(ink, r, c, style = Stroke(1.5.dp.toPx())) else drawCircle(if (faulty) colour(s) else ink, r, c)
             if (close) measurer.measure(i.t, label).let { drawText(it, topLeft = c + Offset(-it.size.width / 2f, -r - it.size.height - 2.dp.toPx())) }
         }
         picked?.let { p ->
@@ -205,9 +216,9 @@ private fun Detail(item: MapItem, onClose: () -> Unit) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun FaultList(map: PlantMap, onPick: (MapItem) -> Unit) {
-    val all = remember(map) { faults(map) }
-    val critical = all.count { it.s == "critical" }
+private fun FaultList(map: PlantMap, category: String, onPick: (MapItem) -> Unit) {
+    val all = remember(map, category) { faults(map, category) }
+    val critical = all.count { it.severity(category) == "critical" }
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
     LazyColumn(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
         item {
@@ -225,10 +236,11 @@ private fun FaultList(map: PlantMap, onPick: (MapItem) -> Unit) {
                 Modifier.fillMaxWidth().clickable(onClickLabel = "Show ${f.t} on the map") { onPick(f) }.padding(vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Dot(f.s)
+                val s = f.severity(category)
+                Dot(s)
                 Text(f.t, style = MaterialTheme.typography.bodyMedium)
                 Text(
-                    plain(f.lines.firstOrNull { it.s == f.s }?.t.orEmpty()), Modifier.weight(1f),
+                    plain(f.lines.firstOrNull { it.s == s && (category.isEmpty() || it.c == category) }?.t.orEmpty()), Modifier.weight(1f),
                     style = MaterialTheme.typography.bodySmall, color = muted, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
             }

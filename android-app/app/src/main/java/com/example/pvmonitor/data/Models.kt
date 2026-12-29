@@ -148,9 +148,11 @@ data class PlantMap(
     val inverters: List<MapItem> = emptyList(),
     val transformers: List<MapItem> = emptyList(),
     val updated: String? = null,
+    /** The plant has trackers, so the map has a category for them. */
+    val trackers: Boolean = false,
 )
 
-/** [s] is ok, warning, critical or none (no reading). [w] and [h] are 0 for a point. */
+/** [s] is ok, warning, critical or none (no reading); [se] and [st] the same for production and for the tracker. [w] and [h] are 0 for a point. */
 @Serializable
 data class MapItem(
     val id: String = "",
@@ -160,11 +162,14 @@ data class MapItem(
     val w: Double = 0.0,
     val h: Double = 0.0,
     val s: String = "none",
+    val se: String = "none",
+    val st: String = "none",
     val lines: List<MapLine> = emptyList(),
 )
 
+/** [c]: "e" for a production fact, "t" for a tracker one. */
 @Serializable
-data class MapLine(val t: String = "", val s: String = "none")
+data class MapLine(val t: String = "", val s: String = "none", val c: String = "")
 
 @Serializable
 data class SensorsResponse(

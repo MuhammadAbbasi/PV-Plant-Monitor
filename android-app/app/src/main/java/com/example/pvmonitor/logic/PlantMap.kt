@@ -47,6 +47,10 @@ fun hit(map: PlantMap, view: MapView, width: Float, height: Float, px: Float, py
     return map.rows.minByOrNull(::gap)?.takeIf { gap(it) <= r / 2 }
 }
 
-/** Everything with a warning or worse, the critical ones first, inverters before structures. */
-fun faults(map: PlantMap): List<MapItem> =
-    (map.inverters + map.rows).filter { it.s == "critical" || it.s == "warning" }.sortedBy { if (it.s == "critical") 0 else 1 }
+/** An item's severity in a category of the map: "e" production, "t" trackers, anything else both. */
+fun MapItem.severity(category: String) = when (category) { "e" -> se; "t" -> st; else -> s }
+
+/** Everything with a warning or worse in [category], the critical ones first, inverters before structures. */
+fun faults(map: PlantMap, category: String = ""): List<MapItem> =
+    (map.inverters + map.rows).filter { it.severity(category).let { s -> s == "critical" || s == "warning" } }
+        .sortedBy { if (it.severity(category) == "critical") 0 else 1 }
