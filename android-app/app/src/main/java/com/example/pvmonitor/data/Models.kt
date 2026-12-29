@@ -1,7 +1,6 @@
 package com.example.pvmonitor.data
 
 import com.example.pvmonitor.logic.trackerNumber
-import com.example.pvmonitor.logic.trackerUnit
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonArray
@@ -200,8 +199,6 @@ data class Tracker(
     /** Under which the server files this unit's history. */
     val historyKey: String?,
     val name: String,
-    /** "NCU 1 · TCU 74", empty when the server sent neither. */
-    val unit: String,
     val actual: Double?,
     val target: Double?,
     val alarm: String?,
@@ -214,13 +211,12 @@ internal fun trackersOf(rows: List<JsonElement>): List<Tracker> = rows.mapIndexe
     val ncu = f["ncu_id"].text
     val tcu = f["tcu_id"].text
     val no = f["tracker_no"].text
-    val number = trackerNumber(no)
+    val number = trackerNumber(ncu, tcu, no)
     val unit = listOfNotNull(ncu, tcu).joinToString(" ")
     Tracker(
         key = unit.ifEmpty { "#$i" }, number = number,
-        historyKey = number?.toString(),
+        historyKey = (no?.filter { it.isDigit() }?.toIntOrNull()?.takeIf { it > 0 } ?: number)?.toString(),
         name = number?.let { "Tracker $it" } ?: unit.ifEmpty { "Unnamed tracker" },
-        unit = trackerUnit(ncu, tcu),
         actual = f["actual_angle"].number, target = f["target_angle"].number,
         alarm = f["alarm"].text, mode = f["mode"].text, lastUpdate = f["last_update"].text,
     )

@@ -2357,12 +2357,6 @@ async function fetchLinkStatus() {
   }
 }
 
-// Tracker number (1-370) as stored by the server. Never derived from the TCU: NCU 1 TCU 74 is tracker 29.
-function trackerNumber(t) {
-  const m = String(t.tracker_no || "").match(/\d+/);
-  return m ? parseInt(m[0], 10) || null : null;
-}
-
 function updateTrackers(trackers) {
   const gridContainer = el("tracker-led-grid");
   if (!gridContainer) return;
@@ -2371,7 +2365,28 @@ function updateTrackers(trackers) {
 
   // 1. Group data by Global Tracker No (1-370)
   const trackerMap = {};
-  const getGlobalId = trackerNumber;
+  const getGlobalId = (t) => {
+    // Robust parsing for string prefixes
+    const extractNum = (str) => {
+        if (!str) return null;
+        const match = String(str).match(/(\d+)/);
+        return match ? parseInt(match[1]) : null;
+    };
+
+    const tcu = extractNum(t.tcu_id);
+    const ncuStr = String(t.ncu_id || "").replace("_", " "); // "NCU_01" -> "NCU 01"
+    
+    if (tcu) {
+        if (ncuStr.includes("NCU 01") || ncuStr.includes("NCU 1")) return tcu;
+        if (ncuStr.includes("NCU 02") || ncuStr.includes("NCU 2")) return 121 + tcu;
+        if (ncuStr.includes("NCU 03") || ncuStr.includes("NCU 3")) return 121 + 122 + tcu;
+    }
+
+    const tno = extractNum(t.tracker_no);
+    if (tno) return tno;
+
+    return null;
+  };
 
   trackers.forEach(t => {
     const gid = getGlobalId(t);
@@ -2508,7 +2523,7 @@ function updateTrackers(trackers) {
         <div class="tracker-card-detailed ${statusClass}" onclick="showTrackerDetail(${t ? JSON.stringify(t).replace(/"/g, '&quot;') : 'null'})">
           <div class="card-id-row">
             <span class="card-tracker-num">#${i}</span>
-            <span class="card-tcu-label">${tcu}</span>
+            <span class="card-tcu-label">TCU ${tcu}</span>
           </div>
           <div class="card-data-grid">
             <div class="data-item">
@@ -2558,7 +2573,7 @@ function updateTrackers(trackers) {
           else if (dev <= threshold * 2) colorClass = "yellow";
           else colorClass = "red";
           
-          tip = `Tracker ${i} (${String(t.ncu_id).replace("_", " ")} - ${t.tcu_id})\nMode: ${t.mode}\nActual: ${t.actual_angle.toFixed(1)}°\nTarget: ${t.target_angle.toFixed(1)}°\nDev: ${dev.toFixed(1)}°`;
+          tip = `Tracker ${i}\nMode: ${t.mode}\nActual: ${t.actual_angle.toFixed(1)}°\nTarget: ${t.target_angle.toFixed(1)}°\nDev: ${dev.toFixed(1)}°`;
         }
         
         counts[colorClass]++;
@@ -2867,7 +2882,24 @@ function updateTrackerChartRealtime(trackersList, serverTimestamp) {
 
   const newValuesMap = {};
   trackersList.forEach(t => {
-    const tid = trackerNumber(t);
+    let tid = null;
+    if (t.tracker_no && String(t.tracker_no).match(/(\d+)/)) {
+      tid = parseInt(String(t.tracker_no).match(/(\d+)/)[1]);
+    } else {
+      const extractNum = (str) => {
+        if (!str) return null;
+        const match = String(str).match(/(\d+)/);
+        return match ? parseInt(match[1]) : null;
+      };
+      const tcu = extractNum(t.tcu_id);
+      const ncuStr = String(t.ncu_id || "").replace("_", " ");
+      if (tcu) {
+        if (ncuStr.includes("NCU 01") || ncuStr.includes("NCU 1")) tid = tcu;
+        else if (ncuStr.includes("NCU 02") || ncuStr.includes("NCU 2")) tid = 121 + tcu;
+        else if (ncuStr.includes("NCU 03") || ncuStr.includes("NCU 3")) tid = 121 + 122 + tcu;
+      }
+    }
+
     if (tid) {
       newValuesMap[String(tid)] = t;
     }

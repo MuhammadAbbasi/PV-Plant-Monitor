@@ -1031,7 +1031,7 @@
 
       // Auto-assign NCU if not provided
       if (!ncuStr && trackerNum != null) {
-        var ncuNum = trackerNum <= 121 ? 1 : (trackerNum <= 243 ? 2 : 3);
+        var ncuNum = trackerNum <= 123 ? 1 : (trackerNum <= 246 ? 2 : 3);
         ncuStr = "NCU " + (ncuNum < 10 ? "0" + ncuNum : ncuNum);
       }
       ncuStr = ncuStr.replace("_", " ");
@@ -1048,9 +1048,9 @@
 
       // Bucket into NCU 1, 2, or 3
       var ncuIdx = 1;
-      if (ncuStr.indexOf("2") !== -1) {
+      if (ncuStr.indexOf("2") !== -1 || (trackerNum != null && trackerNum > 123 && trackerNum <= 246)) {
         ncuIdx = 2;
-      } else if (ncuStr.indexOf("3") !== -1) {
+      } else if (ncuStr.indexOf("3") !== -1 || (trackerNum != null && trackerNum > 246)) {
         ncuIdx = 3;
       }
       ncu[ncuIdx].tot++;

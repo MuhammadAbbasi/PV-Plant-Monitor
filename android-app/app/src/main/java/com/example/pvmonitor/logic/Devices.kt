@@ -58,14 +58,17 @@ fun trackerText(state: TrackerState, mode: String?): String {
     }
 }
 
-private fun firstNumber(s: String?) = s?.let { Regex("\\d+").find(it)?.value?.toIntOrNull() }?.takeIf { it > 0 }
-
-/** The plant-wide number. Only the server knows it: NCU 1 TCU 74 is tracker 29, no sum gives it. */
-fun trackerNumber(trackerNo: String?): Int? = firstNumber(trackerNo)
-
-/** "NCU 1 · TCU 74": the other way SCADA names a tracker. */
-fun trackerUnit(ncu: String?, tcu: String?): String =
-    listOfNotNull(firstNumber(ncu)?.let { "NCU $it" }, firstNumber(tcu)?.let { "TCU $it" }).joinToString(" · ")
+/** The plant-wide number, from NCU and TCU as the web dashboard derives it: tracker_no can be an OCR misread. */
+fun trackerNumber(ncu: String?, tcu: String?, trackerNo: String?): Int? {
+    fun digits(s: String?) = s?.let { Regex("\\d+").find(it)?.value?.toIntOrNull() }?.takeIf { it > 0 }
+    val unit = digits(tcu)
+    if (unit != null) when (digits(ncu)) {
+        1 -> return unit
+        2 -> return 121 + unit
+        3 -> return 121 + 122 + unit
+    }
+    return digits(trackerNo)
+}
 
 // ---- strings ----
 

@@ -41,14 +41,12 @@ class DevicesTest {
         assertEquals("Alarm · AM", trackerText(TrackerState.ALARM, "AM"))
     }
 
-    /** On SCADA NCU 1 TCU 74 is tracker 29: the number is the server's, never made from the TCU. */
-    @Test fun trackerNumbersComeFromTheServer() {
-        assertEquals(29, trackerNumber("029"))
-        assertEquals(7, trackerNumber("Tracker 007"))
-        assertNull(trackerNumber(null))
-        assertNull(trackerNumber("0"))
-        assertEquals("NCU 1 · TCU 74", trackerUnit("NCU_01", "TCU 74"))
-        assertEquals("", trackerUnit(null, null))
+    @Test fun trackerNumbersComeFromTheUnit() {
+        assertEquals(70, trackerNumber("NCU_01", "TCU 70", "Tracker 007"))
+        assertEquals(122, trackerNumber("NCU_02", "TCU 01", "070"))
+        assertEquals(370, trackerNumber("NCU_03", "TCU 127", null))
+        assertEquals(7, trackerNumber(null, "TCU 01", "Tracker 007"))
+        assertNull(trackerNumber(null, null, "0"))
     }
 
     @Test fun serverStringStatusWins() {
