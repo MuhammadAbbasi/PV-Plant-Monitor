@@ -12,7 +12,19 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.calculateCentroid
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.layout.padding
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Path
@@ -65,9 +77,14 @@ internal class InverterLines(val ids: List<String>, val rows: List<List<Double?>
         else -> reported.maxByOrNull(::off)?.takeIf { off(it) > 0 }
     }
     val silent = rows.size - reported.size
-    private val all = rows.flatten().filterNotNull()
-    val low = all.minOrNull()
-    val high = all.maxOrNull()
+
+    /** First and last time anybody has a value: the night before the first reading is not drawn. */
+    val first = (0 until slots).firstOrNull { s -> rows.any { it.getOrNull(s) != null } } ?: 0
+    val last = (0 until slots).lastOrNull { s -> rows.any { it.getOrNull(s) != null } } ?: 0
+
+    /** Lowest and highest value between two slots; null when there is none. */
+    fun range(from: Int, to: Int): Pair<Double, Double>? =
+        rows.flatMap { r -> (from..to).mapNotNull { r.getOrNull(it) } }.let { if (it.isEmpty()) null else it.min() to it.max() }
 
     /** The inverter on the bad side at one time, with its value. */
     fun outlierAt(slot: Int): Pair<String, Double>? {
@@ -81,6 +98,19 @@ internal class InverterLines(val ids: List<String>, val rows: List<List<Double?>
     }
 }
 
+private const val MIN_SLOTS = 6 // half an hour: the closest zoom
+
+/**
+ * The shown part [from]..[to] (fractions of the whole) after a pinch by [zoom] about [centre] and a move by [pan],
+ * both as fractions of the width. Never narrower than [least], never outside 0..1.
+ */
+internal fun zoomed(from: Float, to: Float, zoom: Float, centre: Float, pan: Float, least: Float): Pair<Float, Float> {
+    val span = ((to - from) / zoom).coerceIn(least.coerceAtMost(1f), 1f)
+    val anchor = from + centre * (to - from) // what is under the fingers stays under them
+    val start = (anchor - centre * span - pan * span).coerceIn(0f, 1f - span)
+    return start to start + span
+}
+
 /** The value axis: from 0 unless every value sits in the top half, then from just under the lowest. */
 internal class Axis(low: Double, high: Double, val log: Boolean) {
     val top: Double
@@ -91,8 +121,8 @@ internal class Axis(low: Double, high: Double, val log: Boolean) {
             bottom = 10.0.pow(floor(log10(low.coerceAtLeast(1.0))))
             top = 10.0.pow(ceil(log10(high.coerceAtLeast(bottom * 10))))
         } else {
-            top = niceCeil(high)
-            val step = top / 10
+            val step = niceCeil(high) / 10 // 130 kW ends at 140, not at 200: the lines use the height
+            top = (ceil(high / step) * step).coerceAtLeast(step)
             bottom = if (low < 0) -niceCeil(-low) else if (low >= top / 2) floor(low / step) * step else 0.0
         }
     }
@@ -107,7 +137,7 @@ internal class Axis(low: Double, high: Double, val log: Boolean) {
 @Composable
 fun InverterChart(heat: HeatmapResponse, poa: List<Double?>?, modifier: Modifier = Modifier) {
     val lines = remember(heat) { InverterLines(heat) }
-    val picked = remember(heat.date) { androidx.compose.runtime.mutableStateOf<Int?>(null) }
+    val picked = remember(heat.date) { mutableStateOf<Int?>(null) }
     LinesChart(heat.date, heat.time, lines, "kW", picked.value, { picked.value = it }, modifier, poa = poa, what = "power")
 }
 
@@ -123,13 +153,19 @@ internal fun LinesChart(
     modifier: Modifier = Modifier, poa: List<Double?>? = null, log: Boolean = false, reference: Double? = null,
     referenceLabel: String = "", selected: String? = null, what: String = "value",
 ) {
-    val low = lines.low
-    val high = lines.high
-    if (low == null || high == null || lines.slots == 0) {
+    if (lines.slots == 0 || lines.range(0, lines.slots - 1) == null) {
         Text("No values for this day")
         return
     }
-    val axis = remember(lines, log, reference) {
+    // What is shown of the time with values, as fractions of it: two fingers zoom and move it.
+    var from by remember(key) { mutableStateOf(0f) }
+    var to by remember(key) { mutableStateOf(1f) }
+    val whole = (lines.last - lines.first).coerceAtLeast(1)
+    val a = lines.first + from * whole  // the slot at the left edge
+    val b = lines.first + to * whole    // and at the right one
+    // The value axis follows what is on screen, so a zoomed-in hour uses the whole height too.
+    val axis = remember(lines, log, reference, from, to) {
+        val (low, high) = lines.range(floor(a).toInt(), ceil(b).toInt()) ?: lines.range(0, lines.slots - 1)!!
         Axis(minOf(low, reference ?: low), maxOf(high, reference ?: high), log)
     }
     val word = when (lines.worst) { "high" -> "highest"; "differs" -> "different"; else -> "lowest" }
@@ -145,7 +181,7 @@ internal fun LinesChart(
                 poa?.getOrNull(s)?.let { "${it.roundToInt()} W/m²" },
             ).joinToString(" · ")
         },
-        "Touch the graph to read a time",
+        if (to - from < 1f) "Touch to read a time" else "Touch to read a time · pinch to zoom",
     )
 
     val all = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
@@ -163,22 +199,42 @@ internal fun LinesChart(
     LaunchedEffect(key) { reveal.animateTo(1f, tween(900)) }
 
     Canvas(
-        modifier.fillMaxWidth().height(220.dp)
-            .scrub(key) { x, width -> onPick((x / width * (lines.slots - 1)).roundToInt()) }
+        modifier.fillMaxWidth().height(300.dp)
+            .scrub(key) { x, width ->
+                onPick((lines.first + (from + x / width * (to - from)) * whole).roundToInt().coerceIn(lines.first, lines.last))
+            }
+            .pointerInput(key) { // after scrub, so two fingers are taken here before a drag is read as a scrub
+                awaitEachGesture {
+                    do {
+                        val event = awaitPointerEvent()
+                        if (event.changes.count { it.pressed } >= 2) {
+                            val (f, t) = zoomed(
+                                from, to, event.calculateZoom(), event.calculateCentroid(useCurrent = false).x / size.width,
+                                event.calculatePan().x / size.width, MIN_SLOTS / whole.toFloat(),
+                            )
+                            from = f
+                            to = t
+                            event.changes.forEach { it.consume() }
+                        }
+                    } while (event.changes.any { it.pressed })
+                }
+            }
             .semantics {
                 contentDescription = "${lines.ids.size} inverters, $what from ${valueText(axis.bottom, unit)} to ${valueText(axis.top, unit)}" +
                     (outlierId?.let { ", $word $it" } ?: "")
             },
     ) {
         val bottom = size.height - 4.dp.toPx() - measurer.measure("0", label).size.height
-        val dx = if (lines.slots > 1) size.width / (lines.slots - 1) else 0f
+        val dx = size.width / (b - a)
+        fun x(s: Int) = (s - a) * dx
+        val shown = (floor(a).toInt() - 1).coerceAtLeast(0)..(ceil(b).toInt() + 1).coerceAtMost(lines.slots - 1)
         fun y(v: Double) = bottom * (1 - axis.at(v))
         fun path(values: List<Double?>, y: (Double) -> Float) = Path().apply {
             var pen = false // a missing value lifts the pen: gaps stay gaps
-            for (s in 0 until lines.slots) {
+            for (s in shown) {
                 val v = values.getOrNull(s)
                 if (v == null) { pen = false; continue }
-                if (pen) lineTo(s * dx, y(v)) else moveTo(s * dx, y(v))
+                if (pen) lineTo(x(s), y(v)) else moveTo(x(s), y(v))
                 pen = true
             }
         }
@@ -188,25 +244,30 @@ internal fun LinesChart(
             drawText(it, topLeft = Offset(0f, bottom - it.size.height - 2.dp.toPx()))
         }
         var free = 0f
-        for (s in 0 until lines.slots) {
-            if (!time[s].endsWith(":00")) continue
+        val every = when { b - a > 72 -> 12; b - a > 30 -> 6; else -> 3 } // hours, half hours, quarters as there is room
+        for (s in shown) {
+            if (x(s) < 0 || x(s) > size.width || time[s].takeLast(2).toInt() % (every * 5) != 0) continue
             val text = measurer.measure(time[s], label)
-            val left = (s * dx - text.size.width / 2f).coerceIn(0f, size.width - text.size.width)
+            val left = (x(s) - text.size.width / 2f).coerceIn(0f, size.width - text.size.width)
             if (left < free) continue
             drawText(text, topLeft = Offset(left, size.height - text.size.height))
             free = left + text.size.width + 8.dp.toPx()
         }
         val dashes = PathEffect.dashPathEffect(floatArrayOf(10f, 8f))
         reference?.let { drawLine(cross, Offset(0f, y(it)), Offset(size.width, y(it)), 1.dp.toPx(), pathEffect = dashes) }
-        clipRect(right = size.width * reveal.value) {
+        clipRect(right = size.width * reveal.value, bottom = bottom + 2.dp.toPx()) {
             for (row in lines.rows) drawPath(path(row, ::y), all, style = Stroke(1.dp.toPx()))
             poa?.let { drawPath(path(it) { v -> bottom * (1 - (v / POA_MAX).toFloat().coerceIn(0f, 1f)) }, sun, style = Stroke(1.5.dp.toPx(), pathEffect = dashes)) }
             drawPath(path(lines.median, ::y), mid, style = Stroke(2.5.dp.toPx()))
             lines.outlier?.let { drawPath(path(lines.rows[it], ::y), bad, style = Stroke(2.dp.toPx())) }
             mine?.let { drawPath(path(lines.rows[it], ::y), own, style = Stroke(2.5.dp.toPx())) }
         }
-        slot?.let { drawLine(cross, Offset(it * dx, 0f), Offset(it * dx, bottom)) }
+        slot?.let { if (x(it) in 0f..size.width) drawLine(cross, Offset(x(it), 0f), Offset(x(it), bottom)) }
     }
+    if (to - from < 1f) Text(
+        "Show the whole day", Modifier.clip(MaterialTheme.shapes.small).clickable(role = Role.Button) { from = 0f; to = 1f }.padding(vertical = 8.dp),
+        style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary,
+    )
     FlowRow(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
         LegendItem("Each inverter", all, thin = true)
         LegendItem("Median", mid)

@@ -76,7 +76,16 @@ class PlantTest {
         assertEquals("C" to 100.0, limit.outlierAt(0))
         assertEquals(null, InverterLines(listOf("A", "B"), listOf(listOf(87.6), listOf(87.6)), 1, "differs").outlier)
         // The axis starts at 0 unless everything is in the top half; insulation is read on decades.
-        assertEquals(0.0, Axis(5.0, 38.0, false).bottom, 0.0)
+        assertEquals(0.0 to 40.0, Axis(5.0, 38.0, false).let { it.bottom to it.top })
+        assertEquals(140.0, Axis(0.0, 130.0, false).top, 1e-9)
+        // The night before the first reading is not part of the graph; a pinch keeps what is under the fingers there.
+        val late = InverterLines(listOf("A"), listOf(listOf(null, null, 1.0, 2.0, null)), 5)
+        assertEquals(2 to 3, late.first to late.last)
+        assertEquals(1.0 to 2.0, late.range(0, 4))
+        assertEquals(0.25f to 0.75f, zoomed(0f, 1f, 2f, 0.5f, 0f, 0.1f))
+        assertEquals(0f to 0.5f, zoomed(0f, 1f, 2f, 0f, 0f, 0.1f))
+        assertEquals(0f to 1f, zoomed(0.2f, 0.6f, 0.01f, 0.5f, 0f, 0.1f))
+        assertEquals(0.9f to 1f, zoomed(0.5f, 1f, 100f, 1f, -5f, 0.1f))
         assertEquals(80.0, Axis(87.6, 100.0, false).bottom, 0.0)
         assertEquals(10.0 to 100_000.0, Axis(43.0, 20_000.0, true).let { it.bottom to it.top })
         assertEquals(0.5f, Axis(10.0, 1000.0, true).at(100.0), 1e-6f)
