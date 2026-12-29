@@ -19,8 +19,8 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 
 from dashboard.mobile_logic import (SLOT_TIMES, TtlCache, day_slots, dedupe_alerts, heat_row, logger_source,
-                                    merge_power, minute_of, newest_slot, normalize_alert, num, plant_state,
-                                    power_limit_alerts, to_iso, unless_missing)
+                                    keep_strings, merge_power, minute_of, newest_slot, normalize_alert, num, plant_state,
+                                    power_limit_alerts, string_verdicts, to_iso, unless_missing)
 from plants import plant_name
 
 logger = logging.getLogger(__name__)
@@ -28,6 +28,7 @@ logger = logging.getLogger(__name__)
 ROOT = Path(__file__).resolve().parent.parent
 POWER_LIMIT_FILE = ROOT / "db" / "power_limit.json"
 LIVE_FILE = ROOT / "db" / "plant_live.json"                 # the Logger4000's last reading of every inverter
+LIVE_LAST_FILE = ROOT / "db" / "plant_live_last.json"       # each inverter's newest reading that answered
 MAPPING_FILE = ROOT / "configuration" / "mppt_string_mapping.json"
 LIMIT_HISTORY_DB = ROOT / "db" / "power_limit_history.db"   # Logger4000 readings per inverter, about every 5 minutes
 ISO_ALARM_KOHM = 50                                         # the watchdog's insulation alarm threshold
@@ -609,8 +610,15 @@ def _worst(severities) -> str:
     return max(severities, key=_RANK.get, default="none")
 
 
-def _line(text: str, severity: str = "none") -> dict:
-    return {"t": text, "s": severity}
+def _line(text: str, severity: str = "none", category: str = "") -> dict:
+    """category: "e" for a production (electrical) fact, "t" for a tracker one."""
+    return {"t": text, "s": severity, "c": category}
+
+
+def _row_state(lines: list) -> dict:
+    """A structure's severity for each category and overall."""
+    e, t = (_worst(x["s"] for x in lines if x["c"] == c) for c in "et")
+    return {"s": _worst((e, t)), "se": e, "st": t}
 
 
 def _plant1_map() -> dict:
@@ -623,6 +631,15 @@ def _plant1_map() -> dict:
     ys = [y for t in trackers for y in (t["y0"], t["y1"])] + [i["y"] for i in inverters]
     left, top = min(xs) - MAP_PAD_M, max(ys) + MAP_PAD_M
     strings, tracker_state = state.get("strings") or {}, state.get("trackers") or {}
+    problems = [p for p in state.get("problems") or [] if p.get("scope") != "plant" and p.get("message")]
+    # An inverter's own fault (its power, PR, temperature, insulation, or an alarm that names it). Not the state's
+    # overall status: that one is also the worst of its MPPTs, which the structures already show.
+    own = {}
+    for iid, st in (state.get("inverters") or {}).items():
+        named = [_sev(p.get("severity")) for p in problems
+                 if p.get("scope") == "inverter" and p.get("key") != "CORRENTE DC" and iid in (p.get("inverters") or [])]
+        own[iid] = _worst([_sev(st.get(k)) for k in ("pr", "temp", "ac", "iso")] + named)
+    down = {iid for iid, sev in own.items() if sev in ("warning", "critical")}
     rows = []
     for t in trackers:
         ts = tracker_state.get(t["id"]) or {}
@@ -630,32 +647,36 @@ def _plant1_map() -> dict:
         actual, target = num(ts.get("actual_angle")), num(ts.get("target_angle"))
         if actual is not None and target is not None:
             lines.append(_line(f"Angle {actual:.1f}°, target {target:.1f}°"))
-        if ts.get("reason"):
-            lines.append(_line(str(ts["reason"]), _sev(ts.get("status"))))
+        lines.append(_line(str(ts.get("reason") or "Tracker"), _sev(ts.get("status")), "t"))
         for sid, mppt in zip(t.get("strings") or [], t.get("mppts") or []):
             st = strings.get(sid) or {}
             sev, amps = _sev(st.get("status")), num(st.get("per_string_a"))
             text = f"{sid.replace('-INV', '-')} · MPPT {mppt[-2:]}" + ("" if amps is None else f" · {amps:.1f} A")
-            if sev in ("warning", "critical") and st.get("note"):
+            if sid.rsplit("-", 1)[0] in down:       # the inverter is the fault: one mark on the map, not one per string
+                sev, text = "none", text + " · see its inverter"
+            elif sev in ("warning", "critical") and st.get("note"):
                 text += f" · {st['note']}"
-            lines.append(_line(text, sev))
+            lines.append(_line(text, sev, "e"))
         rows.append({"id": t["id"], "t": f"Tracker {t['n']}", "x": round(t["x"] - t["w"] / 2 - left, 1),
                      "y": round(top - t["y0"], 1), "w": t["w"], "h": round(t["y0"] - t["y1"], 1),
-                     "s": _worst(x["s"] for x in lines), "lines": lines})
-    problems = [p for p in state.get("problems") or [] if p.get("scope") != "plant" and p.get("message")]
+                     **_row_state(lines), "lines": lines})
     points = []
     for i in inverters:
         st = (state.get("inverters") or {}).get(i["id"]) or {}
-        lines = [_line(f"{name} {v:g} {unit}", _sev(st.get(key)))
+        lines = [_line(f"{name} {v:g} {unit}", _sev(st.get(key)), "e")
                  for name, key, unit in (("PR", "pr", "%"), ("Temperature", "temp", "°C"), ("Insulation", "iso", "kΩ"))
                  if (v := num(st.get(key + "_v"))) is not None]
         if st.get("comms_lost"):
             lines.append(_line("No communication"))
-        lines += [_line(str(p["message"]), _sev(p.get("severity"))) for p in problems if i["id"] in (p.get("inverters") or [])]
+        lines += [_line(str(p["message"]), _sev(p.get("severity")), "e") for p in problems
+                  if p.get("scope") == "inverter" and i["id"] in (p.get("inverters") or [])]
+        sev = own.get(i["id"], "none")
+        if sev == "none" and st.get("status") in _SEVERITY:
+            sev = "ok"                              # it reports; its string faults are on the structures
         points.append({"id": i["id"], "t": i["id"].replace("-INV", "-"), "x": round(i["x"] - left, 1),
-                       "y": round(top - i["y"], 1), "s": _sev(st.get("status")), "lines": lines})
+                       "y": round(top - i["y"], 1), "s": sev, "se": sev, "st": "none", "lines": lines})
     return {"w": round(max(xs) + MAP_PAD_M - left, 1), "h": round(top - min(ys) + MAP_PAD_M, 1), "rows": rows,
-            "inverters": points, "updated": state.get("generated"),
+            "inverters": points, "updated": state.get("generated"), "trackers": True,
             "transformers": [{"id": x["id"], "x": round(x["cx"] - left, 1), "y": round(top - x["cy"], 1)}
                              for x in layout.get("transformers") or []]}
 
@@ -678,22 +699,24 @@ def _plant2_map() -> dict:
                 text += f" · {mp['per_string_a']:.1f} A"
                 if num(mp.get("ratio_pct")) is not None:
                     text += f", {mp['ratio_pct']:.0f} % of the median"
-            lines.append(_line(text, _sev(inv.get("status") if down else mp.get("status"))))
+            # a stopped inverter is the fault, shown once on the inverter: its strings carry none of their own
+            lines.append(_line(text + (" · see its inverter" if down else ""), "none" if down else _sev(mp.get("status")), "e"))
         rows.append({"id": str(t["i"]), "t": f"Table {t['i'] + 1}", "x": t["x"], "y": round(height - t["y"] - t["h"], 1),
-                     "w": t["w"], "h": t["h"], "s": _worst(x["s"] for x in lines), "lines": lines})
+                     "w": t["w"], "h": t["h"], **_row_state(lines), "lines": lines})
     points = []
     for i in layout["inverters"]:
         st = health.get(i["id"]) or {}
         lines = []
         if (kw := num(st.get("ac_v"))) is not None:
             ratio = num(st.get("ac_ratio_pct"))
-            lines.append(_line(f"AC {kw:.1f} kW" + ("" if ratio is None else f", {ratio:.0f} % of the others"), _sev(st.get("ac"))))
+            lines.append(_line(f"AC {kw:.1f} kW" + ("" if ratio is None else f", {ratio:.0f} % of the others"), _sev(st.get("ac")), "e"))
         if st.get("comms_lost"):
             lines.append(_line("No communication"))
-        lines += [_line(str(r), _sev(st.get("status"))) for r in st.get("reasons") or []]
+        lines += [_line(str(r), _sev(st.get("status")), "e") for r in st.get("reasons") or []]
+        sev = "critical" if st.get("status") == "offline" else _sev(st.get("status"))
         points.append({"id": i["id"], "t": f"Inverter {i['id']}", "x": i["x"], "y": round(height - i["y"], 1),
-                       "s": _sev(st.get("status")), "lines": lines})
-    return {"w": layout["w"], "h": height, "rows": rows, "inverters": points,
+                       "s": sev, "se": sev, "st": "none", "lines": lines})
+    return {"w": layout["w"], "h": height, "rows": rows, "inverters": points, "trackers": False,
             "updated": snap.get("timestamp") or snap.get("data_time"),
             "transformers": [{"id": x["id"], "x": round(x["x"] + x["w"] / 2, 1), "y": round(height - x["y"] - x["h"] / 2, 1)}
                              for x in layout.get("transformers") or []]}
@@ -789,37 +812,29 @@ def _strings(pid: str, day: str) -> dict:
     out = {"plant": pid, "date": day, "time": t.get("latest_ora") or None, "source": "vcom", "per": "string",
            "inverters": {inv: [{k: s.get(k) for k in STRING_FIELDS} for s in rows]
                          for inv, rows in (t.get("inverters") or {}).items()}}
-    if not out["inverters"] and day == _today():        # VCOM has nothing: the Logger4000's own string currents
-        time, inverters = _try("logger strings", (None, {}), _live_strings, day)
-        out.update(time=time, inverters=inverters, source="logger")
+    if day == _today():        # inverters VCOM has nothing for: the Logger4000's own string currents
+        time, logged = _try("logger strings", (None, {}), _live_strings, day)
+        missing = {inv: rows for inv, rows in logged.items() if inv not in out["inverters"]}
+        if missing:
+            out.update(time=out["time"] or time, inverters={**out["inverters"], **missing}, source="logger")
     return out
 
 
 def _live_strings(day: str) -> tuple[Optional[str], dict]:
-    """(HH:MM, {inverter: inputs}) from the Logger4000's last reading: its String 1..24 are inputs A and B of
-    MPPT 1..12. No verdict is sent for a running inverter: the phone compares each string with the others."""
-    live = json.loads(LIVE_FILE.read_text("utf-8"))
-    stamp = str(live.get("timestamp") or "")
-    if stamp[:10] != day:
-        return None, {}
-    reserve = set()
-    if MAPPING_FILE.exists():
-        reserve = {(v["inverter_id"], int(v["mppt"]), int(v["input_number"]))
-                   for v in json.loads(MAPPING_FILE.read_text("utf-8")).get("col_to_info", {}).values() if v.get("is_reserve")}
-    out = {}
-    for tx in live.get("transformers") or []:
-        for i in tx.get("inverters") or []:
-            inv, amps = f"{tx['tx']}-{i['num']:02d}", [num(a) for a in i.get("a") or []]
-            spare = [(inv, k // 2 + 1, k % 2 + 1) in reserve for k in range(len(amps))]
-            producing = [a for a, r in zip(amps, spare) if not r and a is not None and a > 0.5]
-            mean = round(sum(producing) / len(producing), 2) if producing else None
-            answers = bool(i.get("online")) and i.get("answered", True) and not tx.get("error")
-            out[inv] = [{"mppt": k // 2 + 1, "input_letter": "AB"[k % 2], "current": a if answers else None,
-                         # not running, or no string above 0.5 A yet (dawn): nothing to judge a string by
-                         "status": "reserve" if r else None if answers and i.get("run") and mean else "offline", "is_reserve": r,
-                         "ratio": round(a / mean, 3) if answers and a is not None and mean else None, "inverter_avg": mean}
-                        for k, (a, r) in enumerate(zip(amps, spare))]
-    return stamp[11:16] or None, out
+    """(HH:MM of the newest reading, {inverter: inputs}) from the Logger4000: each inverter's newest reading of
+    the day that answered (kept by the receiver), judged by the plant's string rules."""
+    def load(path: Path) -> dict:
+        try:
+            return json.loads(path.read_text("utf-8"))
+        except (OSError, ValueError):
+            return {}
+    readings = keep_strings(load(LIVE_LAST_FILE), load(LIVE_FILE))      # the file alone until the receiver is restarted
+    readings = {inv: r for inv, r in readings.items() if str(r.get("ts") or "")[:10] == day}
+    reserve = {(v["inverter_id"], int(v["mppt"]), int(v["input_number"]))
+               for v in load(MAPPING_FILE).get("col_to_info", {}).values() if v.get("is_reserve")}
+    out = {inv: string_verdicts(r["a"], [(inv, k // 2 + 1, k % 2 + 1) in reserve for k in range(len(r["a"]))], r.get("run"))
+           for inv, r in readings.items()}
+    return max((r["ts"][11:16] for r in readings.values()), default=None), out
 
 
 _MPPT_STATUS = {"green": "normal", "yellow": "under_observation", "red": "disconnected"}

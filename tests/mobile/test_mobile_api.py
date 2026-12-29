@@ -347,12 +347,22 @@ def test_map():
     m = api._map("plant1")
     one, two = m["rows"]
     assert (m["w"], m["h"]) == (50.0, 80.0) and (one["x"], one["y"], one["w"], one["h"]) == (9.0, 10.0, 2.0, 60.0)
-    assert one["s"] == "critical" and [x["t"] for x in one["lines"]] == [
-        "NCU 1 · TCU 53", "Angle -12.3°, target -12.0°", "TX1-07-STR21 · MPPT 08 · 0.0 A · 0 A", "TX1-07-STR22 · MPPT 08 · 8.8 A"]
-    assert two["s"] == "critical" and two["lines"][-1] == {"t": "allarme tracker", "s": "critical"}
+    # The inverter itself is at fault (temperature): it is the one mark; its strings carry no fault of their own.
+    assert (one["s"], one["se"], one["st"]) == ("ok", "none", "ok") and [x["t"] for x in one["lines"]] == [
+        "NCU 1 · TCU 53", "Angle -12.3°, target -12.0°", "Tracker",
+        "TX1-07-STR21 · MPPT 08 · 0.0 A · see its inverter", "TX1-07-STR22 · MPPT 08 · 8.8 A · see its inverter"]
+    assert (two["s"], two["se"], two["st"]) == ("critical", "none", "critical")
+    assert two["lines"][-1] == {"t": "allarme tracker", "s": "critical", "c": "t"}
     inv = m["inverters"][0]
     assert (inv["t"], inv["x"], inv["y"], inv["s"]) == ("TX1-07", 40.0, 20.0, "warning")
-    assert inv["lines"] == [{"t": "Temperature 71.5 °C", "s": "warning"}, {"t": "hot", "s": "warning"}]
+    assert inv["lines"] == [{"t": "Temperature 71.5 °C", "s": "warning", "c": "e"}, {"t": "hot", "s": "warning", "c": "e"}]
+    state = LAYOUT.get_surveyed_state()
+    state["inverters"]["TX1-INV07"] = {"status": "red"}             # red only through its string: the string shows it
+    state["problems"] = []
+    LAYOUT.get_surveyed_state = lambda: state
+    m2 = api._map("plant1")
+    assert (m2["rows"][0]["se"], m2["rows"][0]["lines"][3]["t"]) == ("critical", "TX1-07-STR21 · MPPT 08 · 0.0 A · 0 A")
+    assert m2["inverters"][0]["s"] == "ok"
     assert m["transformers"] == [{"id": "TX1", "x": 30.0, "y": 30.0}] and m["updated"] == "2026-01-02T10:00:00"
     def broken(): raise OSError("no snapshot")
     LAYOUT.get_surveyed_state = broken                              # no state: the map is still drawn, all "none"
@@ -370,7 +380,7 @@ def test_map():
     assert sum(len(r["lines"]) for r in m["rows"]) >= 367 and {x["s"] for x in lines} == {"warning", "none"}
     assert any(x["t"].endswith("MPPT 6 · string 17 · 5.0 A, 70 % of the median") for x in lines)
     by = {i["id"]: i for i in m["inverters"]}
-    assert by["1.1"]["lines"] == [{"t": "AC 100.0 kW, 100 % of the others", "s": "ok"}] and by["1.2"]["s"] == "none"
+    assert by["1.1"]["lines"] == [{"t": "AC 100.0 kW, 100 % of the others", "s": "ok", "c": "e"}] and by["1.2"]["s"] == "critical"
     assert asyncio.run(api.get_map("plant2"))["plant"] == "plant2"
     fails(400, lambda: asyncio.run(api.get_map("nope")))
 
@@ -393,7 +403,7 @@ def test_strings():
                                         "is_reserve": False, "ratio": 0.7, "inverter_avg": 7.9}
     DB.get_latest_string_telemetry = lambda day: {"latest_ora": "", "inverters": {}}     # VCOM has nothing
     with tempfile.TemporaryDirectory() as tmp:
-        api.LIVE_FILE, api.MAPPING_FILE = Path(tmp) / "live.json", Path(tmp) / "map.json"
+        api.LIVE_FILE, api.MAPPING_FILE, api.LIVE_LAST_FILE = Path(tmp) / "live.json", Path(tmp) / "map.json", Path(tmp) / "last.json"
         api.MAPPING_FILE.write_text(json.dumps({"col_to_info": {"c": {
             "inverter_id": "TX1-01", "mppt": 2, "input_number": 2, "is_reserve": True}}}))
         def live(day, **inv):
@@ -404,10 +414,20 @@ def test_strings():
         s = live(api._today())
         assert (s["source"], s["time"]) == ("logger", "08:05")
         assert [(x["mppt"], x["input_letter"], x["current"], x["status"]) for x in s["inverters"]["TX1-01"]] == [
-            (1, "A", 8.0, None), (1, "B", 0.0, None), (2, "A", 6.0, None), (2, "B", 0.0, "reserve")]
+            (1, "A", 8.0, "normal"), (1, "B", 0.0, "disconnected"), (2, "A", 6.0, "normal"), (2, "B", 0.0, "reserve")]
         assert s["inverters"]["TX1-01"][0]["inverter_avg"] == 7.0 and s["inverters"]["TX1-01"][0]["ratio"] == 1.143
         assert {x["status"] for x in live(api._today(), run=False)["inverters"]["TX1-01"]} == {"offline", "reserve"}
         assert live("2020-01-01")["inverters"] == {}                                    # an old reading is not today's
+        # The logger cannot connect now: the reading the receiver kept is shown, and VCOM's inverters win over it.
+        api.LIVE_LAST_FILE.write_text(json.dumps({"TX1-02": {"ts": f"{api._today()}T07:59:00", "a": [9.0, 3.0], "run": True}}))
+        api.LIVE_FILE.write_text(json.dumps({"timestamp": f"{api._today()}T08:10:00", "transformers": [{"tx": "TX1", "error": "x"}]}))
+        api.TODAY_CACHE.clear()
+        s = api._strings("plant1", api._today())
+        assert s["time"] == "07:59" and [x["status"] for x in s["inverters"]["TX1-02"]] == ["normal", "under_observation"]
+        DB.get_latest_string_telemetry = lambda day: {"latest_ora": "08:00", "inverters": {"TX1-02": [{"mppt": 1}]}}
+        api.TODAY_CACHE.clear()
+        assert api._strings("plant1", api._today())["source"] == "vcom"
+        DB.get_latest_string_telemetry = lambda day: {"latest_ora": "", "inverters": {}}
         assert api._strings("plant1", "2026-01-02")["source"] == "vcom"                 # past days: VCOM only
 
 def test_heatmap_window():

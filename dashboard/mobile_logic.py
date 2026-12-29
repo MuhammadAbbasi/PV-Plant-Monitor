@@ -379,5 +379,43 @@ class LoginLimiter:
         self._fails.pop(client, None)
 
 
+def keep_strings(last: dict, payload: dict) -> dict:
+    """{inverter: {ts, a, run}}: `last` with every inverter that answered in this Logger4000 reading replaced.
+    The logger often fails to connect for some minutes; the strings then keep their newest real reading."""
+    out = dict(last)
+    for tx in payload.get("transformers") or []:
+        if tx.get("error"):
+            continue
+        for i in tx.get("inverters") or []:
+            if i.get("online") and i.get("answered", True) and i.get("a"):
+                out[f"{tx['tx']}-{int(i['num']):02d}"] = {"ts": payload.get("timestamp"), "a": i["a"], "run": bool(i.get("run"))}
+    return out
+
+
+def string_verdicts(amps: list, reserve: list[bool], running: bool) -> list[dict]:
+    """The 24 inputs of an inverter judged by the plant's string rules (db_manager.get_latest_string_telemetry):
+    against the average of the strings above 0.5 A, and only when that average is above 2 A, under 0.2 A is
+    disconnected and under 75 % is under observation. An inverter that is not running has no verdict."""
+    values = [num(a) for a in amps]
+    producing = [a for a, r in zip(values, reserve) if not r and a is not None and a > 0.5]
+    mean = sum(producing) / len(producing) if producing else 0.0
+    out = []
+    for k, (a, r) in enumerate(zip(values, reserve)):
+        ratio = round(a / mean, 3) if a is not None and mean > 0 else None
+        if r:
+            status = "reserve"
+        elif a is None or not running:
+            status = "offline"
+        elif mean > 2.0 and a < 0.2:
+            status = "disconnected"
+        elif mean > 2.0 and ratio < 0.75:
+            status = "under_observation"
+        else:
+            status = "normal"
+        out.append({"mppt": k // 2 + 1, "input_letter": "AB"[k % 2], "current": a, "status": status,
+                    "is_reserve": r, "ratio": ratio, "inverter_avg": round(mean, 2)})
+    return out
+
+
 # Shared instance: app.py is loaded twice (__main__ and dashboard.app), this module only once.
 login_limiter = LoginLimiter()

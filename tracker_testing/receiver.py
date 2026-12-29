@@ -347,11 +347,30 @@ def handle_plant_live(payload):
     tmp = PLANT_LIVE_FILE.with_suffix(".tmp")
     tmp.write_text(json.dumps(payload, separators=(",", ":")), encoding="utf-8")
     tmp.replace(PLANT_LIVE_FILE)
+    _keep_strings(payload)
     _store_logger_values(payload)
     try:
         _record_plant_power(payload)
     except Exception as e:
         logging.warning(f"[PLANT LIVE] power history not recorded: {e}")
+
+
+PLANT_LIVE_LAST_FILE = ROOT_DIR / "db" / "plant_live_last.json"   # each inverter's newest reading that answered
+
+
+def _keep_strings(payload):
+    """The phone's strings page reads this: a logger that cannot connect for a few minutes must not blank it."""
+    try:
+        from dashboard.mobile_logic import keep_strings
+        try:
+            last = json.loads(PLANT_LIVE_LAST_FILE.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            last = {}
+        tmp = PLANT_LIVE_LAST_FILE.with_suffix(".tmp")
+        tmp.write_text(json.dumps(keep_strings(last, payload), separators=(",", ":")), encoding="utf-8")
+        tmp.replace(PLANT_LIVE_LAST_FILE)
+    except Exception as e:
+        logging.warning(f"[PLANT LIVE] last string readings not kept: {e}")
 
 
 def _store_logger_values(payload):
