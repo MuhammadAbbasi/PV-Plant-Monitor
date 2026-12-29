@@ -32,7 +32,9 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -170,7 +172,7 @@ internal fun FetchNewData(fetch: Refetch, api: Api, plant: String) {
         if (plant == "plant1") {
             // Trackers and Logger4000 arrive by themselves: their manual reads stay folded away.
             var more by rememberSaveable { mutableStateOf(false) }
-            TextButton(onClick = { more = !more }, modifier = Modifier.heightIn(min = 48.dp)) {
+            TextButton(onClick = { more = !more }, modifier = Modifier.align(Alignment.CenterHorizontally).heightIn(min = 48.dp)) {
                 Text(if (more) "Hide other sources" else "Trackers and Logger4000")
             }
             AnimatedVisibility(more) {
@@ -220,36 +222,37 @@ private fun PlantPcReads(api: Api, reveal: () -> Unit, onNewData: () -> Unit) {
     }
 
     val state = reads
-    Text("Plant PC", style = MaterialTheme.typography.titleSmall)
     if (state != null && !state.agentOnline) {
         Text("Plant PC not answering.",
             color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
     }
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        for ((source, label, read) in listOf(
-            Triple("tracker", "Read trackers", state?.tracker), Triple("logger", "Read Logger4000", state?.logger),
-        )) {
+    // One row per source: its name, how the last read went, and the button to read again.
+    PlainCard(Modifier.semantics { liveRegion = LiveRegionMode.Polite }, spacing = 4.dp) {
+        for ((source, name, read) in listOf(
+            Triple("tracker", "Trackers", state?.tracker), Triple("logger", "Logger4000", state?.logger),
+        )) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.weight(1f)) {
+                Text(name, style = MaterialTheme.typography.titleSmall)
+                Text(
+                    readStatusText(read?.status, read?.message, read?.updated) ?: "Not read from here yet",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+            }
             OutlinedButton(
                 onClick = {
                     sending = true
                     scope.launch {
                         take(api.read(source), "Could not send the request. Try again.")
                         sending = false
-                        reveal() // the answer appears below the buttons, at the end of the page
+                        reveal() // the answer appears in the row, at the end of the page
                     }
                 },
                 enabled = state != null && !sending && read?.status !in READ_PENDING,
-                modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-            ) { Text(label) }
+                modifier = Modifier.heightIn(min = 48.dp),
+            ) { Text(if (read?.status in READ_PENDING) "Reading" else "Read now") }
         }
-    }
-    if (pending) LinearProgressIndicator(Modifier.fillMaxWidth())
-    Column(Modifier.semantics { liveRegion = LiveRegionMode.Polite }) {
-        for ((name, read) in listOf("Trackers" to state?.tracker, "Logger4000" to state?.logger)) {
-            readStatusText(read?.status, read?.message, read?.updated)?.let {
-                Text("$name: $it", style = MaterialTheme.typography.bodyMedium)
-            }
-        }
+        if (pending) LinearProgressIndicator(Modifier.fillMaxWidth())
         error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
     }
 }

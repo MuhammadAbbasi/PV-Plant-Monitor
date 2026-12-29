@@ -111,8 +111,8 @@ fun latestValue(values: List<Double?>): Pair<Int, Double>? {
 val READ_PENDING = setOf("sent", "accepted", "running")
 
 /**
- * One line for a "read now" command. The plant PC's own words for what it is doing or did; the server's notes for
- * "sent" and "expired" are in Italian, so those are said here.
+ * A few words for a "read now" command: when and how it ended. The plant PC's own report of a finished read is a
+ * paragraph (file names, counts) and is left out; only what it is doing right now, or why it failed, is passed on.
  */
 fun readStatusText(status: String?, message: String?, updated: String?, today: LocalDate = plantToday()): String? {
     val detail = message?.takeIf { it.isNotBlank() }
@@ -120,7 +120,7 @@ fun readStatusText(status: String?, message: String?, updated: String?, today: L
         "sent" -> "Sent to the plant PC…"
         "accepted" -> "Received by the plant PC…"
         "running" -> detail ?: "Running…"
-        "done" -> "Done" + (detail?.let { " · $it" } ?: "")
+        "done" -> "Done"
         "failed", "rejected" -> "Failed" + (detail?.let { " · $it" } ?: "")
         "expired" -> "No answer from the plant PC"
         else -> return null

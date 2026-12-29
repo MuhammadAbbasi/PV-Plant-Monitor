@@ -93,7 +93,7 @@ class DevicesTest {
 
     @Test fun readStatus() {
         val day = now.toLocalDate()
-        assertEquals("13:00 · Done · 370/370", readStatusText("done", "370/370", "2026-12-25T13:00:01", day))
+        assertEquals("13:00 · Done", readStatusText("done", "370 trackers read · results.csv · sent", "2026-12-25T13:00:01", day))
         assertEquals("24 Dec 09:05 · Failed", readStatusText("failed", " ", "2026-12-24T09:05:00", day))
         assertEquals("13:00 · No answer from the plant PC", readStatusText("expired", "Nessuna risposta", "2026-12-25T13:00:01", day))
         assertEquals("Sent to the plant PC…", readStatusText("sent", "Inviato al PC impianto", "2026-12-25T13:00:01", day))
