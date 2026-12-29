@@ -9,8 +9,16 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 
 from mobile_logic import (SLOT_TIMES, LoginLimiter, TtlCache, bucket_5min, client_key, day_slots, dedupe_alerts,
                           heat_row, logger_source,
-                          mask_settings, read_settings, write_settings, merge_power, minute_of, newest_slot, normalize_alert, num, plant_state, power_limit_alerts,
+                          mask_settings, read_settings, write_settings, inverter_totals, merge_power, minute_of, newest_slot, normalize_alert, num, plant_state, power_limit_alerts,
                           sort_alerts, source_string, strip_masked, to_iso, unless_missing)
+
+
+def test_inverter_totals():
+    rows = [("2026-01-01T10:00:00", "A", 100.0), ("2026-01-01T10:00:00", "B", 50.0),
+            ("2026-01-01T10:30:00", "A", 200.0), ("2026-01-01T10:30:00", "B", 50.0),
+            ("2026-01-01T13:00:00", "A", 300.0)]                   # B silent, and 2.5 hours are not bridged
+    assert inverter_totals(rows) == ("2026-01-01T10:30:00", 250.0, 100.0)     # A 75 kWh + B 25 kWh
+    assert inverter_totals([]) is None
 
 
 def test_plant_state():

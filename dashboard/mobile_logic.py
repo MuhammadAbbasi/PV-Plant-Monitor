@@ -26,6 +26,22 @@ def plant_state(age_s: int | None, is_daylight: bool, has_data_today: bool, stal
     return "ok"
 
 
+def inverter_totals(rows: list, bridge_s: int = 7200) -> tuple[str, float, float] | None:
+    """(time, kW, kWh) from (ISO time, inverter, kW) rows in time order. Energy: each inverter's own readings
+    joined by straight lines and added up. Power: the sum at the newest time at which all of them answered.
+    A single inverter often misses readings for an hour or more while it produces, so up to bridge_s is joined.
+    # ponytail: a longer silence counts as no energy; estimate it from the other inverters if that matters."""
+    last, energy, at = {}, 0.0, {}
+    for ts, inv, kw in rows:
+        t = datetime.fromisoformat(ts[:19])
+        if inv in last and 0 < (t - last[inv][0]).total_seconds() <= bridge_s:
+            energy += (last[inv][1] + kw) / 2 * (t - last[inv][0]).total_seconds() / 3600
+        last[inv] = (t, kw)
+        at.setdefault(ts[:19], []).append(kw)
+    whole = [ts for ts, values in at.items() if len(values) == len(last)]
+    return (max(whole), round(sum(at[max(whole)]), 1), round(energy, 1)) if whole else None
+
+
 def to_iso(ts: str | None, date_str: str | None = None) -> str | None:
     """ISO 'YYYY-MM-DDTHH:MM:SS' from a full timestamp, or from 'HH:MM' plus date_str; None if unparsable."""
     if not isinstance(ts, str):

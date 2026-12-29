@@ -18,7 +18,7 @@ from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 
-from dashboard.mobile_logic import (SLOT_TIMES, TtlCache, day_slots, dedupe_alerts, heat_row, logger_source,
+from dashboard.mobile_logic import (SLOT_TIMES, TtlCache, day_slots, inverter_totals, dedupe_alerts, heat_row, logger_source,
                                     keep_strings, merge_power, minute_of, newest_slot, normalize_alert, num, plant_state,
                                     power_limit_alerts, string_verdicts, to_iso, unless_missing)
 from plants import plant_name
@@ -275,17 +275,18 @@ def _plant2_live(snap: dict) -> dict:
     }
 
 
-def _logger_power(day: str) -> Optional[tuple[str, float]]:
-    """(ISO time, kW) of the day's newest Logger4000 plant reading in which all three cabins answered."""
+def _logger_power(day: str) -> Optional[tuple[str, float, float]]:
+    """(ISO time, kW, kWh of the day) added up from every inverter's own Logger4000 readings.
+    Power: the newest reading in which every inverter seen that day answered."""
     if not LIMIT_HISTORY_DB.exists():
         return None
     conn = sqlite3.connect(LIMIT_HISTORY_DB, timeout=5)     # only ever read here
     try:
-        row = conn.execute("SELECT ts, total_kw FROM plant_power WHERE ts >= ? AND ts < ? AND tx_ok = 3 "
-                           "AND total_kw IS NOT NULL ORDER BY ts DESC LIMIT 1", (day, day + "T99")).fetchone()
+        rows = conn.execute("SELECT ts, inverter_id, kw FROM power_limit_history WHERE ts >= ? AND ts < ? "
+                            "AND kw IS NOT NULL ORDER BY ts", (day, day + "T99")).fetchall()
     finally:
         conn.close()
-    return (row[0][:19], round(float(row[1]), 1)) if row else None
+    return inverter_totals(rows)
 
 
 def _plant(pid: str) -> dict:
@@ -313,6 +314,8 @@ def _plant(pid: str) -> dict:
             minute = minute_of(newer[0][11:16])
             live.update(power_kw=newer[1], source="logger", logger_since=live.get("logger_since") or newer[0][11:16],
                         pr=None, poa_wm2=_try("plant1 POA", None, _recent_poa, minute))
+        if newer and live["energy_today_kwh"] is not None:      # either count can only miss energy, so the larger is nearer
+            live["energy_today_kwh"] = max(live["energy_today_kwh"], newer[2])
     age = None if live["power_kw"] is None else out["age_s"]
     return {**out, **live, "state": plant_state(age, _is_daylight(), True)}
 
