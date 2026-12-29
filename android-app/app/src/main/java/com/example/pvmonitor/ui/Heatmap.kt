@@ -83,7 +83,8 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
-internal val SourceBlue = Color(0xFF1E6FD9)
+/** Data from the portal, on graphs: an indigo that reads on light and on dark cards (3:1 or better). */
+internal val SourceBlue = Color(0xFF4F6BE8)
 
 private const val SELECT_AFTER_MS = 100L // long enough for the second finger of a pinch to land
 private const val SCROLL_AFTER_MS = 500L // a tap next to an edge must not scroll

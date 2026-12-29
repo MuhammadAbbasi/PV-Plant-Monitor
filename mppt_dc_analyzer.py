@@ -95,6 +95,51 @@ def get_current_streak_minutes(mask, times):
     # We add 15 minutes to account for the interval the last point represents
     return int((end_m - start_m) + 15)
 
+STRING_OFF_A = 0.2     # same limit as the dashboard's "disconnected" string (db_manager.get_latest_string_telemetry)
+STRING_ON_A = 1.0      # the other string must carry at least this for a loss to be believed
+STRING_STALE_MIN = 30  # string samples older than this against the MPPT data are not used
+
+
+def string_verdict(samples):
+    """What the single string currents say about a 2-string MPPT.
+    samples: one list of currents per 5-minute sample, the latest ones.
+    'lost' = one string at zero while the other produces, in every sample;
+    'both_on' = both strings carry current in every sample; None = no clear answer."""
+    samples = [s for s in samples if len(s) == 2 and all(v is not None for v in s)]
+    if not samples:
+        return None
+    if all(min(s) < STRING_OFF_A and max(s) >= STRING_ON_A for s in samples):
+        return "lost"
+    if all(min(s) >= STRING_OFF_A for s in samples):
+        return "both_on"
+    return None
+
+
+def read_string_samples(date_str, inv, mppt_num, mppt_ora, n=3):
+    """The last n samples of the strings of one MPPT from corrente_dc_stringhe, [] when
+    there are none or they are older than the MPPT data (mppt_ora, H.MM) by STRING_STALE_MIN."""
+    try:
+        from db.db_manager import get_data_conn
+        rows = get_data_conn().execute(
+            "SELECT ora, value FROM corrente_dc_stringhe WHERE date=? AND inverter_id=? AND mppt_number=?"
+            " AND is_reserve=0 AND value IS NOT NULL AND ora IN (SELECT DISTINCT ora FROM corrente_dc_stringhe"
+            " WHERE date=? AND inverter_id=? AND mppt_number=? AND value IS NOT NULL ORDER BY ora DESC LIMIT ?)"
+            " ORDER BY ora", (date_str, inv, mppt_num, date_str, inv, mppt_num, n)).fetchall()
+    except Exception as e:
+        logger.warning(f"String currents not read for {inv} MPPT {mppt_num}: {e}")
+        return []
+    by_ora = {}
+    for ora, value in rows:
+        by_ora.setdefault(ora, []).append(value)
+    if not by_ora:
+        return []
+    h, m = max(by_ora).split(":")
+    mppt_min = int(mppt_ora) * 60 + round((mppt_ora - int(mppt_ora)) * 100)
+    if mppt_min - (int(h) * 60 + int(m)) > STRING_STALE_MIN:
+        return []
+    return list(by_ora.values())
+
+
 def format_duration(minutes):
     """Convert minutes to readable Xh Ym or Xm."""
     if minutes is None: return "0m"
@@ -263,6 +308,11 @@ def analyze_dc_current(dc_df: pd.DataFrame, output_md_path: Path, date_str: str)
                 cond_cross = (series_filled < 0.65 * domain_median.ffill()) & (series_filled > 0.0) & (domain_median.ffill() > 2.0)
                 cross_m = get_current_streak_minutes(cond_cross.where(real_mask), df["Ora"])
 
+            # The single string currents decide whether a weak 2-string MPPT has really lost a string
+            verdict = None
+            if string_count == 2 and max(ss_loss_m, cross_m, up_m) >= 60:
+                verdict = string_verdict(read_string_samples(date_str, inv, mppt_num, float(df["Ora"][real_mask].iloc[-1])))
+
             # Alarms
             # Thresholds account for the +15 min bonus added by get_current_streak_minutes.
             # At 2-min data resolution, open_streak_m >= 30 requires ~15 actual fault minutes
@@ -270,11 +320,11 @@ def analyze_dc_current(dc_df: pd.DataFrame, output_md_path: Path, date_str: str)
             if open_streak_m >= 30:
                 faults.append({"Inverter": inv, "MPPT": mppt_num, "Strings": string_count, "Type": "OPEN CIRCUIT", "Severity": "CRITICAL", "Measured": f"{latest_val:.1f}" if latest_val is not None else "0.0", "Expected": f"{expected_val:.1f}" if expected_val is not None else "0.0", "Duration": int(open_streak_m), "Deviation": "<10%", "Action": "Check connection"})
                 inv_summary[inv]["Critical"] += 1
-            elif string_count == 2 and ss_loss_m >= 60:
-                faults.append({"Inverter": inv, "MPPT": mppt_num, "Strings": string_count, "Type": "SINGLE STRING LOSS", "Severity": "CRITICAL", "Measured": f"{latest_val:.1f}" if latest_val is not None else "0.0", "Expected": f"{expected_val:.1f}" if expected_val is not None else "0.0", "Duration": int(ss_loss_m), "Deviation": "~50%", "Action": "String off status - maintenance team intervention required (check fuses/connections)"})
+            elif verdict == "lost" or (string_count == 2 and ss_loss_m >= 60 and verdict != "both_on"):
+                faults.append({"Inverter": inv, "MPPT": mppt_num, "Strings": string_count, "Type": "SINGLE STRING LOSS", "Severity": "CRITICAL", "Measured": f"{latest_val:.1f}" if latest_val is not None else "0.0", "Expected": f"{expected_val:.1f}" if expected_val is not None else "0.0", "Duration": int(max(ss_loss_m, cross_m, up_m)), "Deviation": "~50%", "Action": "String off status - maintenance team intervention required (check fuses/connections)"})
                 inv_summary[inv]["Critical"] += 1
-            elif cross_m >= 60:
-                faults.append({"Inverter": inv, "MPPT": mppt_num, "Strings": string_count, "Type": "LOW CURRENT (vs PEERS)", "Severity": "WARNING", "Measured": f"{latest_val:.1f}" if latest_val is not None else "0.0", "Expected": f"{expected_val:.1f}" if expected_val is not None else "0.0", "Duration": int(cross_m), "Deviation": "<65%", "Action": "Check shading/strings"})
+            elif cross_m >= 60 or (ss_loss_m >= 60 and verdict == "both_on"):
+                faults.append({"Inverter": inv, "MPPT": mppt_num, "Strings": string_count, "Type": "LOW CURRENT (vs PEERS)", "Severity": "WARNING", "Measured": f"{latest_val:.1f}" if latest_val is not None else "0.0", "Expected": f"{expected_val:.1f}" if expected_val is not None else "0.0", "Duration": int(max(cross_m, ss_loss_m)), "Deviation": "<65%", "Action": "Check shading/strings"})
                 inv_summary[inv]["Warnings"] += 1
             elif up_m >= 60:
                 faults.append({"Inverter": inv, "MPPT": mppt_num, "Strings": string_count, "Type": "UNDERPERFORMANCE", "Severity": "INFO", "Measured": f"{latest_val:.1f}" if latest_val is not None else "0.0", "Expected": f"{expected_val:.1f}" if expected_val is not None else "0.0", "Duration": int(up_m), "Deviation": "<75%", "Action": "Monitor"})

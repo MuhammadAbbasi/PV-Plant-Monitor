@@ -147,6 +147,19 @@ fun InverterChart(heat: HeatmapResponse, poa: List<Double?>?, modifier: Modifier
  * ponytail: plain values, so inverters of different sizes sit at different heights; divide by kwp if a plant mixes sizes.
  */
 @OptIn(ExperimentalLayoutApi::class)
+/** "TX1-04" and "1.4" both sit in cabin 1; an id without a separator is its own group. */
+internal fun cabinOf(id: String): String = id.substringBefore('-').substringBefore('.').let { if (it.all(Char::isDigit)) "TX$it" else it }
+
+/** For each inverter: the index of its cabin among the sorted cabins, and its place in the cabin from 0 to 1. */
+internal fun cabinShades(ids: List<String>): List<Pair<Int, Float>> {
+    val cabins = ids.map(::cabinOf).distinct().sorted()
+    val members = ids.groupBy(::cabinOf).mapValues { it.value.sorted() }
+    return ids.map { id ->
+        val group = members.getValue(cabinOf(id))
+        cabins.indexOf(cabinOf(id)) to if (group.size < 2) 0.5f else group.indexOf(id) / (group.size - 1f)
+    }
+}
+
 @Composable
 internal fun LinesChart(
     key: Any, time: List<String>, lines: InverterLines, unit: String, picked: Int?, onPick: (Int) -> Unit,
@@ -184,11 +197,13 @@ internal fun LinesChart(
         if (to - from < 1f) "Touch to read a time" else "Touch to read a time · pinch to zoom",
     )
 
-    val all = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
-    val mid = MaterialTheme.colorScheme.primary
+    // Hue names the cabin, shade the inverter; the median is the text colour so it reads over all of them.
+    val groups = remember(lines) { cabinShades(lines.ids) }
+    val cabins = remember(lines) { lines.ids.map(::cabinOf).distinct().sorted() }
+    val hues = cabins.indices.map { seriesColor(it) }
+    val mid = MaterialTheme.colorScheme.onSurface
     val bad = criticalTint
     val sun = warningTint
-    val own = MaterialTheme.colorScheme.tertiary
     val grid = MaterialTheme.colorScheme.outlineVariant
     val cross = MaterialTheme.colorScheme.onSurface
     val measurer = rememberTextMeasurer()
@@ -196,7 +211,7 @@ internal fun LinesChart(
     val outlierId = lines.outlier?.let { lines.ids[it] }
     // Drawn in from the left once per day and metric; a 60 s refresh of the same one does not replay it.
     val reveal = remember(key) { Animatable(0f) }
-    LaunchedEffect(key) { reveal.animateTo(1f, tween(900)) }
+    LaunchedEffect(key) { reveal.animateTo(1f, tween(Motion.DRAW)) }
 
     Canvas(
         modifier.fillMaxWidth().height(300.dp)
@@ -256,11 +271,15 @@ internal fun LinesChart(
         val dashes = PathEffect.dashPathEffect(floatArrayOf(10f, 8f))
         reference?.let { drawLine(cross, Offset(0f, y(it)), Offset(size.width, y(it)), 1.dp.toPx(), pathEffect = dashes) }
         clipRect(right = size.width * reveal.value, bottom = bottom + 2.dp.toPx()) {
-            for (row in lines.rows) drawPath(path(row, ::y), all, style = Stroke(1.dp.toPx()))
+            lines.rows.forEachIndexed { i, row ->
+                val (cabin, part) = groups[i]
+                // With one inverter chosen the others step back.
+                drawPath(path(row, ::y), shade(hues[cabin], part).copy(alpha = if (mine == null) 0.8f else 0.25f), style = Stroke(1.2.dp.toPx()))
+            }
             poa?.let { drawPath(path(it) { v -> bottom * (1 - (v / POA_MAX).toFloat().coerceIn(0f, 1f)) }, sun, style = Stroke(1.5.dp.toPx(), pathEffect = dashes)) }
             drawPath(path(lines.median, ::y), mid, style = Stroke(2.5.dp.toPx()))
             lines.outlier?.let { drawPath(path(lines.rows[it], ::y), bad, style = Stroke(2.dp.toPx())) }
-            mine?.let { drawPath(path(lines.rows[it], ::y), own, style = Stroke(2.5.dp.toPx())) }
+            mine?.let { drawPath(path(lines.rows[it], ::y), shade(hues[groups[it].first], groups[it].second), style = Stroke(3.dp.toPx())) }
         }
         slot?.let { if (x(it) in 0f..size.width) drawLine(cross, Offset(x(it), 0f), Offset(x(it), bottom)) }
     }
@@ -269,10 +288,10 @@ internal fun LinesChart(
         style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary,
     )
     FlowRow(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-        LegendItem("Each inverter", all, thin = true)
+        cabins.forEachIndexed { i, name -> LegendItem(name, hues[i]) }
         LegendItem("Median", mid)
         outlierId?.let { LegendItem("${word.replaceFirstChar(Char::uppercase)}: $it", bad) }
-        if (mine != null) LegendItem(selected.orEmpty(), own)
+        if (mine != null) LegendItem(selected.orEmpty(), shade(hues[groups[mine].first], groups[mine].second))
         if (poa != null) LegendItem("POA", sun, dashed = true)
         if (reference != null) LegendItem(referenceLabel, cross, dashed = true)
     }

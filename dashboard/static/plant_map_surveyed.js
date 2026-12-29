@@ -1691,7 +1691,7 @@
           "Corrente per stringa = corrente MPPT / numero stringhe. Lo stato confronta "
           + "la corrente misurata di ogni MPPT con quella attesa (mediana di impianto "
           + "scalata, stessa lettura): rosso sotto il 10% (circuito aperto) o fra 40% e "
-          + "60% su MPPT a 2 stringhe (stringa persa), giallo sotto il 75%."));
+          + "60% su MPPT a 2 stringhe (stringa persa, solo se le correnti di stringa non mostrano entrambe le stringhe in produzione), giallo sotto il 75%."));
 
         var list = el("div", "svm-chain");
         (j.trackers || []).forEach(function (t) {

@@ -109,7 +109,7 @@ def _dc_led_note(dc_v, hour, th):
     return "corrente DC dell'inverter sotto la soglia di %.1f A" % g
 
 
-def _mppt_dc_status(v, exp, strings):
+def _mppt_dc_status(v, exp, strings, verdict=None):
     """One MPPT judged by the DC rules mppt_dc_analyzer already defines.
 
     Returns (status, note, ratio). The analyzer requires the condition to hold
@@ -124,7 +124,8 @@ def _mppt_dc_status(v, exp, strings):
     pct = "%.0f%% dell'atteso" % (r * 100)
     if r < OPEN_CIRCUIT:
         return "red", "circuito aperto (%s)" % pct, r
-    if strings == 2 and SS_LOSS_LO <= r <= SS_LOSS_HI:
+    # verdict: what the two string currents say (mppt_dc_analyzer.string_verdict)
+    if verdict == "lost" or (strings == 2 and verdict != "both_on" and SS_LOSS_LO <= r <= SS_LOSS_HI):
         return "red", "persa una delle due stringhe (%s)" % pct, r
     if r < LOW_VS_PEERS:
         return "yellow", "corrente bassa rispetto ai pari (%s)" % pct, r
@@ -204,6 +205,29 @@ def get_surveyed_state(target_date: str = None) -> dict:
     inverters, mppts, trackers, problems = {}, {}, {}, []
     dc_low = {}
 
+    # ---- strings enriched with real measured DC current from corrente_dc_stringhe
+    str_telem = None
+    try:
+        from db.db_manager import get_latest_string_telemetry
+        str_telem = get_latest_string_telemetry(day)
+    except Exception as e:
+        logger.warning(f"[SURVEYED-MAP] Could not query string telemetry: {e}")
+
+    # Build per-(inverter, mppt) lookup of real measured physical strings
+    inv_mppt_str_lookup = {}
+    if str_telem and str_telem.get("inverters"):
+        for inv_std, s_items in str_telem["inverters"].items():
+            for s_it in s_items:
+                if not s_it.get("is_reserve"):
+                    k = (inv_std, s_it["mppt"])
+                    inv_mppt_str_lookup.setdefault(k, []).append(s_it)
+
+    try:
+        from mppt_dc_analyzer import string_verdict   # the same rule as the alerts
+    except Exception as e:
+        logger.warning(f"[SURVEYED-MAP] String rule not loaded: {e}")
+        string_verdict = lambda samples: None
+
     # ---- inverters: the status the dashboard already shows elsewhere
     for raw, h in inv_health.items():
         iid = _inv_id(raw)
@@ -235,14 +259,16 @@ def get_surveyed_state(target_date: str = None) -> dict:
             n = m.get("strings") or 1
             per = round(v / n, 2) if isinstance(v, (int, float)) and n else None
             ratio = (v / exp) if isinstance(v, (int, float)) and exp else None
-            # a 2-string MPPT at 40-60% of expected has lost one of its two
-            # strings; the meter cannot say which, so both are marked suspect
-            ss_loss = bool(n == 2 and ratio is not None
-                           and SS_LOSS_LO <= ratio <= SS_LOSS_HI)
+            # the two string currents say whether a string is really lost; without
+            # them a 2-string MPPT at 40-60% of expected is taken as a lost string
+            verdict = string_verdict([[p.get("current") for p in inv_mppt_str_lookup.get(
+                (iid.replace("-INV", "-"), int(m.get("mppt"))), [])]]) if n == 2 else None
+            ss_loss = verdict == "lost" or bool(n == 2 and ratio is not None and verdict != "both_on"
+                                                and SS_LOSS_LO <= ratio <= SS_LOSS_HI)
             open_c = bool(ratio is not None and ratio < OPEN_CIRCUIT and exp > 1.0)
             basis = (v * THRESHOLD_BASIS_STRINGS / n) if isinstance(v, (int, float)) and n \
                 else None
-            m_st, m_note, _ = _mppt_dc_status(v, exp, n)
+            m_st, m_note, _ = _mppt_dc_status(v, exp, n, verdict)
             own = m_st
             # dc_v is read at the latest timestamp, v/exp at the fleet-median
             # reference row, so the LED can already be low while the ratio still
@@ -408,23 +434,6 @@ def get_surveyed_state(target_date: str = None) -> dict:
     for m in layout.get("mppts", []):
         mppts.setdefault(m["id"], {"status": inverters.get(m["inverter"], {})
                                    .get("status", "grey"), "own": "grey"})
-
-    # ---- strings enriched with real measured DC current from corrente_dc_stringhe
-    str_telem = None
-    try:
-        from db.db_manager import get_latest_string_telemetry
-        str_telem = get_latest_string_telemetry(day)
-    except Exception as e:
-        logger.warning(f"[SURVEYED-MAP] Could not query string telemetry: {e}")
-
-    # Build per-(inverter, mppt) lookup of real measured physical strings
-    inv_mppt_str_lookup = {}
-    if str_telem and str_telem.get("inverters"):
-        for inv_std, s_items in str_telem["inverters"].items():
-            for s_it in s_items:
-                if not s_it.get("is_reserve"):
-                    k = (inv_std, s_it["mppt"])
-                    inv_mppt_str_lookup.setdefault(k, []).append(s_it)
 
     # Group layout strings by (inverter, mppt) so we can map 1-to-1 to physical inputs
     layout_mppt_groups = {}

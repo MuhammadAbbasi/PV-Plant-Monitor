@@ -59,6 +59,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
@@ -107,34 +108,49 @@ val warningTint: Color @Composable get() = if (isSystemInDarkTheme()) WarningAmb
 fun mutedOn(dimmed: Boolean): Color =
     if (dimmed) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
 
-// Every role that shows is set: the ones left out are Material's purple. Light: white cards on a blue-grey page.
+// Every role that shows is set: the ones left out are Material's purple. Indigo, with neutrals leaning the same way.
 private val LightColors = lightColorScheme(
-    primary = Color(0xFF175CB5), // darker than the VCOM blue so blue text stays readable (4.5:1) on cards
+    primary = Color(0xFF2F4BC9), // about 7:1 on white, so indigo text and links stay readable on cards
     onPrimary = Color.White,
-    primaryContainer = Color(0xFFD6E3FF), onPrimaryContainer = Color(0xFF001B3E),
-    secondary = Color(0xFF3E4F6B), onSecondary = Color.White,
-    secondaryContainer = Color(0xFFD3E2FA), onSecondaryContainer = Color(0xFF0F1D31),
-    background = Color(0xFFEFF2F8), onBackground = Color(0xFF191C20),
-    surface = Color(0xFFEFF2F8), onSurface = Color(0xFF191C20),
-    surfaceVariant = Color(0xFFDCE1EB), onSurfaceVariant = Color(0xFF43474E),
-    surfaceTint = Color(0xFF175CB5),
-    surfaceContainerLowest = Color.White, surfaceContainerLow = Color.White,
-    surfaceContainer = Color(0xFFE6EAF2), surfaceContainerHigh = Color(0xFFF7F9FC), surfaceContainerHighest = Color(0xFFDFE4EC),
-    outline = Color(0xFF6F757F), outlineVariant = Color(0xFFC3C7D0),
+    primaryContainer = Color(0xFFDDE2FF), onPrimaryContainer = Color(0xFF0B1A66),
+    secondary = Color(0xFF4A5272), onSecondary = Color.White,
+    secondaryContainer = Color(0xFFDCE0F7), onSecondaryContainer = Color(0xFF151B33),
+    tertiary = Color(0xFFC2338F), onTertiary = Color.White,
+    background = Color(0xFFF2F3FA), onBackground = Color(0xFF181A22),
+    surface = Color(0xFFF2F3FA), onSurface = Color(0xFF181A22),
+    surfaceVariant = Color(0xFFDEE0EC), onSurfaceVariant = Color(0xFF454856),
+    surfaceTint = Color(0xFF2F4BC9),
+    surfaceContainerLowest = Color(0xFFFBFBFF), surfaceContainerLow = Color(0xFFFBFBFF),
+    surfaceContainer = Color(0xFFE8EAF4), surfaceContainerHigh = Color(0xFFF8F8FD), surfaceContainerHighest = Color(0xFFE0E2EE),
+    outline = Color(0xFF6C7087), outlineVariant = Color(0xFFC9CCDA),
 )
 private val DarkColors = darkColorScheme(
-    primary = Color(0xFFAAC7FF), onPrimary = Color(0xFF0A305F),
-    primaryContainer = Color(0xFF284777), onPrimaryContainer = Color(0xFFD6E3FF),
-    secondary = Color(0xFFBEC6DC), onSecondary = Color(0xFF283141),
-    secondaryContainer = Color(0xFF33456A), onSecondaryContainer = Color(0xFFDAE2F9),
-    background = Color(0xFF101318), onBackground = Color(0xFFE2E2E9),
-    surface = Color(0xFF101318), onSurface = Color(0xFFE2E2E9),
-    surfaceVariant = Color(0xFF3A3F48), onSurfaceVariant = Color(0xFFC4C6D0),
-    surfaceTint = Color(0xFFAAC7FF),
-    surfaceContainerLowest = Color(0xFF0B0E13), surfaceContainerLow = Color(0xFF1C2027),
-    surfaceContainer = Color(0xFF191D23), surfaceContainerHigh = Color(0xFF282C34), surfaceContainerHighest = Color(0xFF363B44),
-    outline = Color(0xFF8E9099), outlineVariant = Color(0xFF44474E),
+    primary = Color(0xFFB6C4FF), onPrimary = Color(0xFF0D2078),
+    primaryContainer = Color(0xFF283A8F), onPrimaryContainer = Color(0xFFDDE2FF),
+    secondary = Color(0xFFC0C5DD), onSecondary = Color(0xFF2A2F45),
+    secondaryContainer = Color(0xFF363D5E), onSecondaryContainer = Color(0xFFDCE0F7),
+    tertiary = Color(0xFFF28CC8), onTertiary = Color(0xFF5A0E40),
+    background = Color(0xFF0F1118), onBackground = Color(0xFFE3E4EE),
+    surface = Color(0xFF0F1118), onSurface = Color(0xFFE3E4EE),
+    surfaceVariant = Color(0xFF3A3E4E), onSurfaceVariant = Color(0xFFC2C5D4),
+    surfaceTint = Color(0xFFB6C4FF),
+    surfaceContainerLowest = Color(0xFF0A0C12), surfaceContainerLow = Color(0xFF1A1D27),
+    surfaceContainer = Color(0xFF171A23), surfaceContainerHigh = Color(0xFF262A36), surfaceContainerHighest = Color(0xFF343847),
+    outline = Color(0xFF8E91A3), outlineVariant = Color(0xFF42465A),
 )
+
+/** Lines that share a graph: fixed hues that stay apart from the status colours. Indigo, magenta, teal, violet, sky, slate. */
+private val SeriesLight = longArrayOf(0xFF2F4BC9, 0xFFC2338F, 0xFF00897B, 0xFF8E3FD1, 0xFF0E8FD6, 0xFF5B6478)
+private val SeriesDark = longArrayOf(0xFFB6C4FF, 0xFFF28CC8, 0xFF4DD0C0, 0xFFC9A2FF, 0xFF6CC4F5, 0xFFAEB4C4)
+
+@Composable
+fun seriesColor(i: Int): Color = Color((if (isSystemInDarkTheme()) SeriesDark else SeriesLight)[i.mod(SeriesLight.size)])
+
+/** One of a family of lines in the same hue: [fraction] 0 is the darkest shade, 1 the lightest. */
+fun shade(base: Color, fraction: Float): Color = lerp(lerp(base, Color.Black, 0.35f), lerp(base, Color.White, 0.45f), fraction)
+
+/** Durations 1.6 apart (ms): a press, a tab or chip, a screen change, a graph drawing in. */
+object Motion { const val PRESS = 120; const val SWITCH = 200; const val SCREEN = 320; const val DRAW = 520 }
 
 /** For a graph that is dimmed as a whole: its muted text (axis, hints) takes the full colour, as [mutedOn] does. */
 @Composable

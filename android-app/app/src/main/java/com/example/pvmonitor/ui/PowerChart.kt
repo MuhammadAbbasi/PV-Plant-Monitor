@@ -69,7 +69,7 @@ import kotlin.math.log10
 import kotlin.math.pow
 import kotlin.math.roundToInt
 
-private val VcomBlue = Color(0xFF1E6FD9)
+private val VcomBlue = SourceBlue
 private const val POA_TOP = 1200.0
 
 /** Thin and faded: POA is the reference, power is the subject. Amber needs more of itself on white. */

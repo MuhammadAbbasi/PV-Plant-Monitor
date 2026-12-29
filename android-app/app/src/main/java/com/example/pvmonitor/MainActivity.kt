@@ -71,6 +71,7 @@ import com.example.pvmonitor.ui.GetTheme
 import com.example.pvmonitor.ui.LocalPollEnv
 import com.example.pvmonitor.ui.LoginScreen
 import com.example.pvmonitor.ui.MoreScreen
+import com.example.pvmonitor.ui.Motion
 import com.example.pvmonitor.ui.PlantScreen
 import com.example.pvmonitor.ui.chartFullScreen
 import com.example.pvmonitor.ui.PlantsScreen
@@ -307,10 +308,10 @@ private fun App(session: Session, cache: PollCache, pending: String?, onOpened: 
         ) { insets ->
             NavHost(
                 nav, startDestination = start, Modifier.padding(insets).consumeWindowInsets(insets),
-                enterTransition = { fadeIn(tween(260)) + slideInHorizontally(tween(260)) { it / 10 } },
-                exitTransition = { fadeOut(tween(180)) },
-                popEnterTransition = { fadeIn(tween(260)) + slideInHorizontally(tween(260)) { -it / 10 } },
-                popExitTransition = { fadeOut(tween(180)) + slideOutHorizontally(tween(180)) { it / 10 } },
+                enterTransition = { fadeIn(tween(Motion.SCREEN)) + slideInHorizontally(tween(Motion.SCREEN)) { it / 10 } },
+                exitTransition = { fadeOut(tween(Motion.SWITCH)) },
+                popEnterTransition = { fadeIn(tween(Motion.SCREEN)) + slideInHorizontally(tween(Motion.SCREEN)) { -it / 10 } },
+                popExitTransition = { fadeOut(tween(Motion.SWITCH)) + slideOutHorizontally(tween(Motion.SWITCH)) { it / 10 } },
             ) {
                 composable("login") {
                     LoginScreen(session, notice, onSignedIn = {

@@ -93,4 +93,12 @@ class PlantTest {
         assertEquals(listOf(500.0, null), poaFor(heat, chart))
         assertEquals(null, poaFor(heat, chart.copy(date = "2026-02-28")))  // another day's irradiance is not drawn
     }
+
+    @Test
+    fun cabinShades_hueByCabinShadeByInverter() {
+        // Both plants' ids: "TX2-01" and "2.1" sit in cabin 2; the shade runs from 0 to 1 inside a cabin.
+        assertEquals(listOf(0 to 0f, 0 to 1f, 1 to 0.5f), cabinShades(listOf("TX1-01", "TX1-02", "TX2-01")))
+        assertEquals(listOf(1 to 0f, 0 to 0.5f, 1 to 1f), cabinShades(listOf("2.1", "1.1", "2.3")))
+        assertEquals("TX2", cabinOf("2.10"))
+    }
 }

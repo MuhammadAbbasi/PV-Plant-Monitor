@@ -7,6 +7,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.geometry.Offset
@@ -48,12 +49,12 @@ internal fun SensorsTab(
             return@ScreenList
         }
         if (data.series.isEmpty()) item { Text("No sensor data for this day") }
-        items(data.series.size) { SensorCard(data.series[it], data.time, dim) }
+        items(data.series.size) { SensorCard(data.series[it], data.time, dim, seriesColor(it)) }
     }
 }
 
 @Composable
-private fun SensorCard(series: SensorSeries, time: List<String>, old: Boolean) {
+private fun SensorCard(series: SensorSeries, time: List<String>, old: Boolean, color: Color) {
     val latest = remember(series) { latestValue(series.values) }
     val range = remember(series) { series.values.filterNotNull().let { if (it.isEmpty()) null else it.min() to it.max() } }
     val muted = mutedOn(old)
@@ -68,14 +69,13 @@ private fun SensorCard(series: SensorSeries, time: List<String>, old: Boolean) {
             "At ${time.getOrNull(latest.first) ?: "—"} · min ${reading(range.first, series.unit)} · max ${reading(range.second, series.unit)}",
             style = MaterialTheme.typography.bodySmall, color = muted,
         )
-        Curve(series.values, range.first, range.second, Modifier.fillMaxWidth().height(64.dp))
+        Curve(series.values, range.first, range.second, color, Modifier.fillMaxWidth().height(64.dp))
     }
 }
 
 /** The whole day across the width; a missing value is a gap. */
 @Composable
-private fun Curve(values: List<Double?>, low: Double, high: Double, modifier: Modifier) {
-    val color = MaterialTheme.colorScheme.primary
+private fun Curve(values: List<Double?>, low: Double, high: Double, color: Color, modifier: Modifier) {
     val base = MaterialTheme.colorScheme.outlineVariant
     Canvas(modifier.semantics { contentDescription = "Curve of the day" }) {
         val inset = 2.dp.toPx()

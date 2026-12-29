@@ -363,7 +363,7 @@ internal fun DateArrows(date: LocalDate, today: LocalDate, onPrevious: () -> Uni
     }
 }
 
-private fun fade() = fadeIn(tween(200)) togetherWith fadeOut(tween(200))
+private fun fade() = fadeIn(tween(Motion.SWITCH)) togetherWith fadeOut(tween(Motion.SWITCH))
 
 /** The last data shown stays up, for the caller to dim, while what was asked for next is still loading. */
 @Composable

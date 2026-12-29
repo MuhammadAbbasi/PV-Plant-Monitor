@@ -111,7 +111,7 @@ fun PlantCard(p: Plant, fetchedAgoS: Long, offline: Boolean, onClick: () -> Unit
                 }
                 // No bar at all without a value: an empty bar reads as zero.
                 share?.let { 
-                    val shown by animateFloatAsState(it, tween(600), label = "share")
+                    val shown by animateFloatAsState(it, tween(Motion.DRAW), label = "share")
                     LinearProgressIndicator(
                         progress = { shown }, modifier = Modifier.fillMaxWidth().height(8.dp),
                         trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
