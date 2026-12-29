@@ -288,7 +288,22 @@ def _logger_power(day: str) -> Optional[tuple[str, float, float]]:
                             "AND kw IS NOT NULL ORDER BY ts", (day, day + "T99")).fetchall()
     finally:
         conn.close()
-    return inverter_totals(rows)
+    totals = inverter_totals(rows)
+    live = _try("live reading", None, _live_power, day)      # the history is only written with the limit readings
+    if live and (totals is None or live[0] > totals[0]):
+        return live[0], live[1], totals[2] if totals else 0.0
+    return totals
+
+
+def _live_power(day: str) -> Optional[tuple[str, float]]:
+    """(ISO time, kW) of the Logger4000's last reading, when it is of `day` and every inverter answered."""
+    live = json.loads(LIVE_FILE.read_text(encoding="utf-8"))
+    cabins = live.get("transformers") or []
+    inverters = [i for t in (cabins.values() if isinstance(cabins, dict) else cabins) for i in t.get("inverters") or []]
+    ts = str(live.get("timestamp") or "")[:19]
+    if not ts.startswith(day) or not inverters or not all(i.get("answered") and num(i.get("kw")) is not None for i in inverters):
+        return None
+    return ts, round(sum(num(i["kw"]) for i in inverters), 1)
 
 
 def _plant(pid: str) -> dict:

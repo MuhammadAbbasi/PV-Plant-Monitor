@@ -106,6 +106,7 @@ def setup(snap=None, latest=TODAY, history=None, mam=None):
     SUN[:] = [0.0, 23.59]
     api.LIMIT_HISTORY_DB = Path("no-logger-history.db")       # never the live one
     api.MARKS_FILE = Path("no-alert-marks.json")
+    api.LIVE_FILE = Path("no-live-reading.json")
     DB.get_latest_snapshot_date = lambda: latest
     DB.load_latest_valid_snapshot = lambda d: snap
     DB.load_latest_snapshot = lambda d: snap if d == latest else None
@@ -164,6 +165,18 @@ def test_plants_ok():
             p = plant("plant1")
             assert (p["power_kw"], p["source"], p["pr"], p["data_time"]) == (31.5, "logger", None, at(20)), p
             assert 1140 <= p["age_s"] < 1320 and p["energy_today_kwh"] == 31200.0    # the analysis counted more: kept
+            live, real = Path(tmp) / "live.json", api.LIVE_FILE                      # a night reading: 0 W, measured
+            reading = lambda answered: live.write_text(json.dumps({"timestamp": at(2), "transformers": {"TX1": {"inverters": [
+                {"answered": True, "kw": 0.0}, {"answered": answered, "kw": 0.0 if answered else None}]}}}), encoding="utf-8")
+            try:
+                api.LIVE_FILE = live
+                reading(False); api.LIVE_CACHE.clear()
+                assert plant("plant1")["power_kw"] == 31.5                           # one inverter silent: not a plant total
+                reading(True); api.LIVE_CACHE.clear()
+                p = plant("plant1")
+                assert (p["power_kw"], p["data_time"], p["energy_today_kwh"]) == (0.0, at(2), 31200.0), p
+            finally:
+                api.LIVE_FILE = real
 
 def test_alert_marks_are_shared_and_reopen():
     with tempfile.TemporaryDirectory() as tmp:
