@@ -18,7 +18,7 @@ from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 
-from dashboard.mobile_logic import (SLOT_TIMES, TtlCache, day_slots, inverter_totals, dedupe_alerts, heat_row, logger_source,
+from dashboard.mobile_logic import (SLOT_TIMES, TtlCache, alert_class, alert_key, day_slots, handled, inverter_totals, dedupe_alerts, heat_row, logger_source,
                                     keep_strings, merge_power, minute_of, newest_slot, normalize_alert, num, plant_state,
                                     power_limit_alerts, string_verdicts, to_iso, unless_missing)
 from plants import plant_name
@@ -32,6 +32,8 @@ LIVE_LAST_FILE = ROOT / "db" / "plant_live_last.json"       # each inverter's ne
 MAPPING_FILE = ROOT / "configuration" / "mppt_string_mapping.json"
 LIMIT_HISTORY_DB = ROOT / "db" / "power_limit_history.db"   # Logger4000 readings per inverter, about every 5 minutes
 ISO_ALARM_KOHM = 50                                         # the watchdog's insulation alarm threshold
+MARKS_FILE = ROOT / "db" / "alert_marks.json"                # what people did with an alert: shared by every phone
+MARK_KEEP_DAYS = 14
 PLANT1_BUSY = ROOT / ".extraction_busy"         # written by vcom_monitor.py while it extracts
 REFETCH_ETA_S = {"plant1": 120, "plant2": 30}
 HEATMAP_MARGIN_MIN = 90      # calculate_sunrise is up to 1 h late in March and late October (summer time)
@@ -302,7 +304,9 @@ def _plant(pid: str) -> dict:
     out["age_s"] = _age_s(out["data_time"])
 
     active, _ = dedupe_alerts(_alerts(pid, snap, day)[0] + _limit_alerts(pid)[0], [])
-    out["alerts"] = {s: sum(a["severity"] == s for a in active) for s in ("red", "yellow", "grey")}
+    marks = _marks()                    # counted by class, without what someone already dealt with
+    open_ = [alert_class(a) for a in active if not handled(a, marks)]
+    out["alerts"] = {s: open_.count(c) for s, c in (("red", "now"), ("yellow", "plan"), ("grey", "info"))}
 
     if day != _today():
         return out                      # values of an older day are never shown as current
@@ -342,10 +346,61 @@ def _all_alerts(plants: list[str]) -> dict:
     return {"active": active, "history": history[:MAX_HISTORY]}
 
 
+def _marks() -> dict:
+    try:
+        marks = json.loads(MARKS_FILE.read_text(encoding="utf-8"))
+        return marks if isinstance(marks, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _classed(alerts: dict) -> dict:
+    """The cached list plus each active alert's class and mark; both change without the alerts changing."""
+    marks = _marks()
+    return {**alerts, "active": [{**a, "class": alert_class(a), "handled": handled(a, marks)} for a in alerts["active"]]}
+
+
 @router.get("/alerts")
 async def get_alerts(plant: Optional[str] = None):
     plants = list(PLANTS) if plant is None else [_plant_id(plant)]
-    return _reply(await asyncio.to_thread(_cached, LIVE_CACHE, ("alerts", *plants), _all_alerts, plants))
+    return _reply(_classed(await asyncio.to_thread(_cached, LIVE_CACHE, ("alerts", *plants), _all_alerts, plants)))
+
+
+_marks_lock = threading.Lock()
+MARK_DO = ("done", "read", "later", "reopen")
+
+
+def _mark(plant: str, ids: list[str], do: str, hours: Optional[float]) -> dict:
+    """Mark active alerts of one plant, for every phone. Unknown ids are ignored: only what is active can be marked."""
+    active = {a["id"]: a for a in _cached(LIVE_CACHE, ("alerts", plant), _all_alerts, [plant])["active"] if a["id"]}
+    now = datetime.now()
+    stamp = lambda t: t.strftime("%Y-%m-%dT%H:%M:%S")
+    with _marks_lock:
+        marks = {k: v for k, v in _marks().items()
+                 if isinstance(v, dict) and str(v.get("at", "")) >= stamp(now - timedelta(days=MARK_KEEP_DAYS))}
+        for i in ids:
+            if i not in active:
+                continue
+            if do == "reopen":
+                marks.pop(alert_key(active[i]), None)
+            else:
+                marks[alert_key(active[i])] = {"do": do, "at": stamp(now), "trip": active[i]["trip_time"],
+                                               "until": stamp(now + timedelta(hours=hours)) if do == "later" else None}
+        tmp = MARKS_FILE.with_suffix(".tmp")
+        tmp.write_text(json.dumps(marks, separators=(",", ":")), encoding="utf-8")
+        tmp.replace(MARKS_FILE)
+    LIVE_CACHE.clear()                  # the plant cards count open alerts
+    return {"marked": [i for i in ids if i in active]}
+
+
+@router.post("/alerts/mark")
+async def mark_alerts(plant: Optional[str] = None, ids: Optional[str] = None, do: Optional[str] = None,
+                      hours: Optional[float] = None):
+    """do: done | read | later (with hours, up to a week) | reopen. ids: alert ids of that plant, comma separated."""
+    listed = [i for i in (ids or "").split(",") if i][:200]
+    if do not in MARK_DO or not listed or (do == "later" and not (hours and 0 < hours <= 168)):
+        raise HTTPException(status_code=400, detail="Unknown action")
+    return _reply(await asyncio.to_thread(_mark, _plant_id(plant), listed, do, hours))
 
 
 # ── /chart ───────────────────────────────────────────────────────────────────

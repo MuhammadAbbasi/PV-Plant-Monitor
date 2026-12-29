@@ -1,3 +1,4 @@
+from datetime import datetime
 import os
 import sys
 import tempfile
@@ -9,7 +10,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 
 from mobile_logic import (SLOT_TIMES, LoginLimiter, TtlCache, bucket_5min, client_key, day_slots, dedupe_alerts,
                           heat_row, logger_source,
-                          mask_settings, read_settings, write_settings, inverter_totals, merge_power, minute_of, newest_slot, normalize_alert, num, plant_state, power_limit_alerts,
+                          mask_settings, read_settings, write_settings, alert_class, alert_key, handled, inverter_totals, merge_power, minute_of, newest_slot, normalize_alert, num, plant_state, power_limit_alerts,
                           sort_alerts, source_string, strip_masked, to_iso, unless_missing)
 
 
@@ -19,6 +20,28 @@ def test_inverter_totals():
             ("2026-01-01T13:00:00", "A", 300.0)]                   # B silent, and 2.5 hours are not bridged
     assert inverter_totals(rows) == ("2026-01-01T10:30:00", 250.0, 100.0)     # A 75 kWh + B 25 kWh
     assert inverter_totals([]) is None
+
+
+def test_alert_class_and_marks():
+    now = datetime(2026, 1, 2, 12, 0)
+    a = lambda kind, sev="red", trip="2026-01-02T11:30:00", origin="watchdog": {"type": kind, "severity": sev, "trip_time": trip, "origin": origin}
+    assert alert_class(a("INVERTER SCATTATO"), now) == alert_class(a("DC CRITICO"), now) == "now"
+    assert alert_class(a("PR CRITICO"), now) == alert_class(a("POTENZA AC BASSA", "yellow"), now) == "info"
+    assert alert_class(a("PR CRITICO", trip="2026-01-01T11:00:00"), now) == "plan"          # a full day low
+    assert alert_class(a("GUASTO ISOLAMENTO"), now) == alert_class(a("AVVISO DC", "yellow"), now) == "plan"
+    assert alert_class(a("COMUNICAZIONE PERSA", "grey"), now) == "info"                     # 30 minutes silent
+    assert alert_class(a("COMUNICAZIONE PERSA", "grey", "2026-01-02 10:59"), now) == "now"  # over an hour
+    assert alert_class(a("TRACKER OFFLINE DI MASSA", trip="2026-01-02T10:30:00"), now) == "info"
+    assert alert_class(a("TRACKER OFFLINE DI MASSA", trip="2026-01-02T09:59:00"), now) == "now"
+    assert alert_class(a("problem", origin="power_limit"), now) == "now"
+    assert alert_class(a("problem", "yellow", origin="power_limit"), now) == "plan"
+    assert alert_class(a("COMUNICAZIONE PERSA", trip=None), now) == "info"                  # unknown start
+    alert = {"plant": "p", "origin": "o", "id": "X", "trip_time": "2026-01-02T11:30:00"}
+    mark = {"do": "later", "at": "2026-01-02T11:40:00", "trip": "2026-01-02T11:30:00", "until": "2026-01-02T13:00:00"}
+    assert handled(alert, {alert_key(alert): mark}, now)["do"] == "later"
+    assert handled(alert, {alert_key(alert): mark}, datetime(2026, 1, 2, 13, 0)) is None    # postponement over
+    assert handled({**alert, "trip_time": "2026-01-02T11:50:00"}, {alert_key(alert): mark}, now) is None   # tripped again
+    assert handled(alert, {}, now) is None
 
 
 def test_plant_state():

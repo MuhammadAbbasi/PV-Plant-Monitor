@@ -289,7 +289,9 @@ def sync_alerts(plant: str, active: list[dict], can_recover: bool = True, req_pa
 
     try:
         # copied here: the caller goes on to sort and reuse its list
-        red = {a["id"]: dict(a) for a in active if a.get("severity") == "red" and a.get("id")}
+        # Only what needs someone at once rings a phone; "red" keeps its name from when severity decided this.
+        from dashboard.mobile_logic import alert_class
+        red = {a["id"]: dict(a) for a in active if a.get("id") and alert_class(a) == "now"}
         unconfirmed = set()
         if req_passes is not None:
             try:

@@ -76,6 +76,51 @@ def normalize_alert(raw: dict, plant: str, origin: str, date_str: str | None = N
     }
 
 
+# Alarm classes, after ISA-18.2: an alarm is what needs someone to act; the rest is information.
+_NOW = ("INVERTER SCATTATO", "POTENZA AC CRITICA", "DC CRITICO", "CORRENTE DC STRINGA", "TRACKER", "PLANT OUTAGE")
+_PLAN = ("GUASTO ISOLAMENTO", "AVVISO DC", "CORRENTE DC", "SENSORE IRRAGGIAMENTO", "POST-PRODUCTION DROP")
+_COMMS = ("COMUNICAZIONE PERSA", "CABINA OFFLINE", "COLLEGAMENTO INSTABILE", "LINK MQTT PERSO", "PORTALE VCOM DOWN",
+          "INTERNAL GAP")
+COMMS_NOW_S = 3600              # energy data silent this long needs someone
+TRACKER_COMMS_NOW_S = 7200      # trackers report less often
+PERSISTENT_S = 86400            # a low PR or low power that lasts a day is worth planning a check
+
+
+def alert_class(alert: dict, now: datetime | None = None) -> str:
+    """"now" (act at once), "plan" (act in time) or "info" (read only). `alert` has type, severity, origin, trip_time."""
+    kind = str(alert.get("type") or "").upper()
+    try:
+        age = ((now or datetime.now()) - datetime.fromisoformat(str(alert.get("trip_time"))[:19])).total_seconds()
+    except ValueError:
+        age = None                                  # unknown start: never old enough
+    if kind == "TRACKER OFFLINE DI MASSA":
+        return "now" if age is not None and age >= TRACKER_COMMS_NOW_S else "info"
+    if kind in _COMMS:
+        return "now" if age is not None and age >= COMMS_NOW_S else "info"
+    if alert.get("origin") == "power_limit":
+        return "now" if alert.get("severity") == "red" else "plan"
+    if kind in _NOW:
+        return "now" if alert.get("severity") == "red" else "plan"
+    if kind in _PLAN:
+        return "plan"
+    return "plan" if age is not None and age >= PERSISTENT_S else "info"      # PR, power below the median, the rest
+
+
+def alert_key(alert: dict) -> str:
+    return "|".join((alert.get("plant") or "", alert.get("origin") or "", alert.get("id") or ""))
+
+
+def handled(alert: dict, marks: dict, now: datetime | None = None) -> dict | None:
+    """The mark someone put on this alert (done, read, or later until a time), while it still applies:
+    a new trip of the same alert, or a postponement that has run out, opens it again."""
+    mark = marks.get(alert_key(alert))
+    if not isinstance(mark, dict) or mark.get("trip") != alert.get("trip_time"):
+        return None
+    if mark.get("until") and mark["until"] <= (now or datetime.now()).strftime("%Y-%m-%dT%H:%M:%S"):
+        return None
+    return {k: mark.get(k) for k in ("do", "until", "at")}
+
+
 def power_limit_alerts(state: dict) -> tuple[list[dict], list[dict]]:
     """(active, history) from the content of db/power_limit.json (Plant 1 only)."""
     state = state if isinstance(state, dict) else {}

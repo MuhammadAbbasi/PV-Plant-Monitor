@@ -76,7 +76,7 @@ def plant1(read_at=NOW, ac=50000.0, **mh):
                              "avg_pr": 81.0, "poa": 712.0, "last_sync": NOW.isoformat(timespec="seconds"), **mh},
             "inverter_health": {"INV TX1-01": {"ac_v": ac, "data_time": read_at.strftime("%H:%M")}},
             "sensor_data": {"Irraggiamento (JB1_POA-1) [W/m]": 712.0},
-            "active_anomalies": [{"id": "G", "severity": "red", "trip_time": "09:40"}], "historical_trail": []}
+            "active_anomalies": [{"id": "G", "type": "INVERTER SCATTATO", "severity": "red", "trip_time": "09:40"}], "historical_trail": []}
 
 
 def plant2(kw, inv, ora, ac=None):
@@ -105,6 +105,7 @@ def setup(snap=None, latest=TODAY, history=None, mam=None):
         cache.clear()
     SUN[:] = [0.0, 23.59]
     api.LIMIT_HISTORY_DB = Path("no-logger-history.db")       # never the live one
+    api.MARKS_FILE = Path("no-alert-marks.json")
     DB.get_latest_snapshot_date = lambda: latest
     DB.load_latest_valid_snapshot = lambda d: snap
     DB.load_latest_snapshot = lambda d: snap if d == latest else None
@@ -163,6 +164,19 @@ def test_plants_ok():
             p = plant("plant1")
             assert (p["power_kw"], p["source"], p["pr"], p["data_time"]) == (31.5, "logger", None, at(20)), p
             assert 1140 <= p["age_s"] < 1320 and p["energy_today_kwh"] == 31200.0    # the analysis counted more: kept
+
+def test_alert_marks_are_shared_and_reopen():
+    with tempfile.TemporaryDirectory() as tmp:
+        setup(plant1())
+        api.MARKS_FILE = Path(tmp) / "marks.json"
+        listed = lambda: api._classed(api._all_alerts(["plant1"]))["active"][0]
+        assert (listed()["class"], listed()["handled"], plant("plant1")["alerts"]["red"]) == ("now", None, 1)
+        assert api._mark("plant1", ["G", "not-active"], "later", 2)["marked"] == ["G"]
+        assert listed()["handled"]["do"] == "later" and listed()["handled"]["until"] > listed()["handled"]["at"]
+        assert plant("plant1")["alerts"] == {"red": 0, "yellow": 0, "grey": 0}       # dealt with: not counted as open
+        api._mark("plant1", ["G"], "reopen", None)
+        assert listed()["handled"] is None and plant("plant1")["alerts"]["red"] == 1
+
 
 def test_plant_poa_from_the_table_when_the_snapshot_has_none():
     minute = NOW.hour * 60 + NOW.minute

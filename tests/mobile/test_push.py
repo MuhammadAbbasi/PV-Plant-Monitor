@@ -67,7 +67,7 @@ def test_power_limit_message():
 
 def test_sync_never_raises_without_firebase():
     push.STATE_DB = Path(tempfile.mkdtemp()) / "p.db"; push.KEY_FILE = None      # no key, no firebase
-    push.sync_alerts("plant1", [{"id": "A", "severity": "red", "inverter": "i", "type": "t", "message": "m"}], wait=True)
+    push.sync_alerts("plant1", [{"id": "A", "severity": "red", "inverter": "i", "type": "INVERTER SCATTATO", "message": "m"}], wait=True)
     push.relay_power_limit({"level": "critical", "type": "problem", "text": "x"}, wait=True)
     push.sync_alerts("plant1", None, wait=True)                                 # bad input is swallowed too
 
@@ -79,7 +79,7 @@ def test_recovery_window_is_open_at_midday():
     assert not recovery_window(23.0, 6.45, 17.05)
 
 
-A = {"id": "A", "severity": "red", "inverter": "TX1-03", "type": "T", "message": "m"}
+A = {"id": "A", "severity": "red", "inverter": "TX1-03", "type": "INVERTER SCATTATO", "message": "m"}
 
 
 class Rig:
@@ -117,7 +117,7 @@ def test_sync_once_clear_then_trip_again():
         assert r.sent == [("critical", "A")]                         # yellow ignored, no repeat
         r.sync([]); r.sync([], later=1800)
         assert r.sent[-1] == ("recovered", "A") and r.last["body"] == "No longer critical"
-        assert r.last["title"] == "Plant 1 · TX1-03 · T"
+        assert r.last["title"] == "Plant 1 · TX1-03 · INVERTER SCATTATO"
         r.sync([A])                                                  # trips again the same day: already known
         r.sync([]); r.sync([], later=1800); r.sync([A])              # and clears and trips once more
         assert r.sent == [("critical", "A"), ("recovered", "A")]
