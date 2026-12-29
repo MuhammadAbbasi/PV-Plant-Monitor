@@ -18,7 +18,7 @@ from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 
-from dashboard.mobile_logic import (SLOT_TIMES, TtlCache, day_slots, dedupe_alerts, heat_row, logger_source,
+from dashboard.mobile_logic import (SLOT_TIMES, TtlCache, at_night, day_slots, dedupe_alerts, heat_row, logger_source,
                                     keep_strings, merge_power, minute_of, newest_slot, normalize_alert, num, plant_state,
                                     power_limit_alerts, string_verdicts, to_iso, unless_missing)
 from plants import plant_name
@@ -294,7 +294,8 @@ def _plant(pid: str) -> dict:
         return out                      # values of an older day are never shown as current
     live = (_plant1_live if pid == "plant1" else _plant2_live)(snap)
     age = None if live["power_kw"] is None else out["age_s"]
-    return {**out, **live, "state": plant_state(age, _is_daylight(), True)}
+    state = plant_state(age, _is_daylight(), True)
+    return {**out, **(at_night(live, age) if state == "night" else live), "state": state}
 
 
 def _plants() -> dict:

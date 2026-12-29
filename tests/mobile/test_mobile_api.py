@@ -147,7 +147,12 @@ def test_plants_ok():
     del FILL.filled_minutes                                         # provenance unreadable
     assert (plant("plant1")["source"], plant("plant1")["state"]) == ("vcom", "ok")
     SUN[:] = [25.0, 26.0]
-    assert plant("plant1")["state"] == "night"
+    assert (plant("plant1")["state"], plant("plant1")["power_kw"]) == ("night", 1800.0)   # still reporting: kept
+    if NOW.hour >= 1:                                               # the last daylight reading is not "now"
+        setup(plant1(read_at=ago(minutes=50)))
+        SUN[:] = [25.0, 26.0]
+        p = plant("plant1")
+        assert (p["state"], p["power_kw"], p["pr"], p["energy_today_kwh"]) == ("night", 0.0, None, 31200.0), p
 
 def test_plant_poa_from_the_table_when_the_snapshot_has_none():
     minute = NOW.hour * 60 + NOW.minute
