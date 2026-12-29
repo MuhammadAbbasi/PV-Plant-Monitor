@@ -327,7 +327,7 @@ private fun App(session: Session, cache: PollCache, pending: String?, onOpened: 
                     })
                 }
                 composable("plants") { PlantsScreen(api, plants, alerts.error, refreshAll, openPlant) }
-                composable("actions") { ActionsScreen(alerts, api, refreshAll, openPlant) }
+                composable("actions") { ActionsScreen(alerts, api, plants.value?.plants.orEmpty().map { it.id }, refreshAll, openPlant) }
                 composable("summary") { SummaryScreen(api, plants, alerts, refreshAll, openPlant) }
                 composable("more") { MoreScreen(session, api, plants, alerts.error, refreshAll, signOut) }
                 composable(

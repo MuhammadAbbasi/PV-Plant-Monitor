@@ -4,6 +4,7 @@ import com.example.pvmonitor.data.Alert
 import com.example.pvmonitor.data.AlertCounts
 import com.example.pvmonitor.data.AlertsResponse
 import com.example.pvmonitor.data.Plant
+import com.example.pvmonitor.data.PlannedAction
 
 private fun rank(severity: String) = when (severity) {
     "red" -> 0
@@ -73,3 +74,48 @@ fun openAlerts(plants: List<Plant>, active: List<Alert>?, failing: Boolean): Ope
 /** Red, yellow, grey; newest tripTime first inside a severity, null last (same order as the server). */
 fun sortAlerts(alerts: List<Alert>): List<Alert> =
     alerts.sortedWith(compareBy<Alert> { rank(it.level) }.thenByDescending { it.tripTime.orEmpty() })
+
+/** "5:30", "0530", "17" or "17.45" as a time of day; null when it is none. */
+fun parseTime(text: String): java.time.LocalTime? {
+    val parts = text.trim().split(':', '.', ' ').filter { it.isNotEmpty() }
+    val (h, m) = when {
+        parts.size == 2 -> parts[0].toIntOrNull() to parts[1].toIntOrNull()
+        parts.size == 1 && parts[0].length > 2 -> parts[0].dropLast(2).toIntOrNull() to parts[0].takeLast(2).toIntOrNull()
+        parts.size == 1 -> parts[0].toIntOrNull() to 0
+        else -> return null
+    }
+    return if (h != null && m != null && h in 0..23 && m in 0..59) java.time.LocalTime.of(h, m) else null
+}
+
+/** "Tomorrow 05:30 – 12:00"; the day alone for work set at midnight with no end; "" when no time was set. */
+fun plannedWhen(start: String?, end: String?, today: java.time.LocalDate = plantToday()): String {
+    val s = serverTime(start) ?: return ""
+    val e = serverTime(end)
+    fun fmt(t: java.time.LocalDateTime, pattern: String) = t.format(java.time.format.DateTimeFormatter.ofPattern(pattern, java.util.Locale.US))
+    val day = when (s.toLocalDate()) {
+        today -> "Today"
+        today.plusDays(1) -> "Tomorrow"
+        else -> fmt(s, "d MMM")
+    }
+    return when {
+        e == null && s.toLocalTime() == java.time.LocalTime.MIDNIGHT -> day
+        e == null -> "$day ${fmt(s, "HH:mm")}"
+        e.toLocalDate() == s.toLocalDate() -> "$day ${fmt(s, "HH:mm")} – ${fmt(e, "HH:mm")}"
+        else -> "$day ${fmt(s, "HH:mm")} – ${fmt(e, "d MMM HH:mm")}"
+    }
+}
+
+/** "now" while the work is on (to the end of its day when it has no end), "late" after, "" before or without a time. */
+fun plannedState(start: String?, end: String?, now: java.time.LocalDateTime = plantNow()): String {
+    val s = serverTime(start) ?: return ""
+    val e = serverTime(end) ?: s.toLocalDate().plusDays(1).atStartOfDay()
+    return when {
+        now < s -> ""
+        now <= e -> "now"
+        else -> "late"
+    }
+}
+
+/** Soonest first; work without a time after the rest, oldest first. */
+fun sortPlanned(actions: List<PlannedAction>): List<PlannedAction> =
+    actions.sortedWith(compareBy<PlannedAction> { it.start == null }.thenBy { it.start }.thenBy { it.createdAt })

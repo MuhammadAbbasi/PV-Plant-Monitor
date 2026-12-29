@@ -167,4 +167,20 @@ class LogicTest {
         assertEquals(AlertCounts(1, 1, 2), openAlerts(emptyList(), active, false).counts)   // the handled one is not open
         assertEquals(listOf(listOf("4", "3")), infoGroups(active.filter { it.cls == "info" }).map { g -> g.map { it.id } })
     }
+
+    @Test fun plannedWork_timesAndState() {
+        fun t(h: Int, m: Int) = java.time.LocalTime.of(h, m)
+        assertEquals(listOf(t(5, 30), t(5, 30), t(17, 0), t(17, 45), null, null, null),
+            listOf("5:30", "0530", "17", "17.45", "25:00", "12pm", "").map(::parseTime))
+        val today = java.time.LocalDate.of(2026, 12, 30)
+        assertEquals("Tomorrow 05:30 – 12:00", plannedWhen("2026-12-31T05:30", "2026-12-31T12:00", today))
+        assertEquals("Today", plannedWhen("2026-12-30T00:00", null, today))
+        assertEquals("3 Jan 08:00", plannedWhen("2027-01-03T08:00", null, today))
+        assertEquals("", plannedWhen(null, null, today))
+        fun state(now: String) = plannedState("2026-12-31T05:30", "2026-12-31T12:00", java.time.LocalDateTime.parse(now))
+        assertEquals(listOf("", "now", "late"), listOf("2026-12-31T05:00", "2026-12-31T09:00", "2026-12-31T12:01").map(::state))
+        assertEquals("now", plannedState("2026-12-31T05:30", null, java.time.LocalDateTime.parse("2026-12-31T23:00")))
+        val p = { id: String, start: String? -> com.example.pvmonitor.data.PlannedAction(id = id, start = start) }
+        assertEquals(listOf("b", "c", "a"), sortPlanned(listOf(p("a", null), p("b", "2026-12-30T08:00"), p("c", "2026-12-31T05:30"))).map { it.id })
+    }
 }

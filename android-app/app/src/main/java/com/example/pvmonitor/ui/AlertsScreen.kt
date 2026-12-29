@@ -1,5 +1,6 @@
 package com.example.pvmonitor.ui
 
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.SegmentedButton
@@ -11,9 +12,11 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import com.example.pvmonitor.data.Alert
 import com.example.pvmonitor.data.AlertsResponse
 import com.example.pvmonitor.data.Api
 import com.example.pvmonitor.data.Plant
@@ -39,6 +42,16 @@ fun AlertsScreen(
     val shownPlants = plants.filter { plant == null || it.id == plant }
     var history by rememberSaveable { mutableStateOf(false) }
     val (mark, failed) = rememberMarker(api, onRefresh)
+    var planFor by remember { mutableStateOf<List<Alert>?>(null) }
+    var added by remember { mutableStateOf(false) }
+    planFor?.let { about ->
+        PlanDialog(api, plants.map { it.id }, about, onDismiss = { planFor = null }) {
+            planFor = null
+            added = true
+            // Kept as work to do: it no longer waits to be read. Alerts that need someone stay until dealt with.
+            if (about.all { it.level == "grey" }) mark(about, "read", null) else onRefresh()
+        }
+    }
     ScreenList(alerts.loading, onRefresh) {
         item {
             SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
@@ -79,16 +92,24 @@ fun AlertsScreen(
             }
         }
         failed?.let { item { Notice(it) } }
+        if (added && !history) item(key = "added") { Text("Added to Actions", color = MaterialTheme.colorScheme.primary) }
         if (history) {
             for (g in groupAlerts(list)) item(key = identity(g.first())) { AlertRow(g, "Open plant") { onPlant(g.first().plant) } }
             return@ScreenList
         }
         // What needs someone first, as on the Actions page; then what is only to read, one row per kind.
         val (read, act) = list.filter { it.open }.partition { it.level == "grey" }
-        for (g in groupAlerts(act)) item(key = identity(g.first())) { AlertRow(g, "Open plant") { onPlant(g.first().plant) } }
+        for (g in groupAlerts(act)) item(key = identity(g.first())) {
+            AlertRow(g, "Open plant", actions = { TextButton(onClick = { planFor = g }) { Text("Plan") } }) { onPlant(g.first().plant) }
+        }
         if (read.isNotEmpty()) item(key = "read") { Text("To read", style = MaterialTheme.typography.titleMedium) }
         for (g in infoGroups(read)) item(key = identity(g.first()) + "read") {
-            AlertRow(g, "Open plant", actions = { TextButton(onClick = { mark(g, "read", null) }) { Text("Mark as read") } }) {
+            AlertRow(g, "Open plant", actions = {
+                Row {
+                    TextButton(onClick = { mark(g, "read", null) }) { Text("Mark as read") }
+                    TextButton(onClick = { planFor = g }) { Text("Add to actions") }
+                }
+            }) {
                 onPlant(g.first().plant)
             }
         }

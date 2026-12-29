@@ -106,6 +106,7 @@ def setup(snap=None, latest=TODAY, history=None, mam=None):
     SUN[:] = [0.0, 23.59]
     api.LIMIT_HISTORY_DB = Path("no-logger-history.db")       # never the live one
     api.MARKS_FILE = Path("no-alert-marks.json")
+    api.ACTIONS_FILE = Path("no-planned-actions.json")
     api.LIVE_FILE = Path("no-live-reading.json")
     DB.get_latest_snapshot_date = lambda: latest
     DB.load_latest_valid_snapshot = lambda d: snap
@@ -189,6 +190,23 @@ def test_alert_marks_are_shared_and_reopen():
         assert plant("plant1")["alerts"] == {"red": 0, "yellow": 0, "grey": 0}       # dealt with: not counted as open
         api._mark("plant1", ["G"], "reopen", None)
         assert listed()["handled"] is None and plant("plant1")["alerts"]["red"] == 1
+
+
+def test_planned_actions():
+    with tempfile.TemporaryDirectory() as tmp:
+        setup(plant1())
+        api.ACTIONS_FILE = Path(tmp) / "actions.json"
+        api._add_planned("Sfalcio, trackers 32-69", "Manual, target 90°", "plant1", "2026-12-30T05:30", "2026-12-30T12:00", None)
+        kept = api._add_planned("Check inverter", "", "plant1", None, None, "G")["actions"]
+        assert [a["title"] for a in kept] == ["Sfalcio, trackers 32-69", "Check inverter"] and kept[0]["end"] == "2026-12-30T12:00"
+        assert kept[1]["alert"]["type"] == "INVERTER SCATTATO" and kept[0]["alert"] is None      # the alert's words are copied
+        done = lambda do: (lambda actions, now: [a.update(done_at=now if do else None) for a in actions if a["id"] == kept[0]["id"]])
+        assert api._change_planned(done(True))["actions"][0]["done_at"] and api._planned()[1]["done_at"] is None
+        assert api._when("2026-12-30T05:30:00") == "2026-12-30T05:30" and api._when("") is None
+        try:
+            api._when("tomorrow morning"); raise AssertionError("accepted")
+        except api.HTTPException as e:
+            assert e.status_code == 400
 
 
 def test_plant_poa_from_the_table_when_the_snapshot_has_none():

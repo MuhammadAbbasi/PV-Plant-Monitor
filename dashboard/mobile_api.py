@@ -9,6 +9,7 @@ import json
 import logging
 import sqlite3
 import threading
+import uuid
 from collections import Counter
 from datetime import date as Date
 from datetime import datetime, timedelta
@@ -34,6 +35,8 @@ LIMIT_HISTORY_DB = ROOT / "db" / "power_limit_history.db"   # Logger4000 reading
 ISO_ALARM_KOHM = 50                                         # the watchdog's insulation alarm threshold
 MARKS_FILE = ROOT / "db" / "alert_marks.json"                # what people did with an alert: shared by every phone
 MARK_KEEP_DAYS = 14
+ACTIONS_FILE = ROOT / "db" / "planned_actions.json"          # work people planned themselves: shared by every phone
+ACTION_KEEP_DAYS = 30
 PLANT1_BUSY = ROOT / ".extraction_busy"         # written by vcom_monitor.py while it extracts
 REFETCH_ETA_S = {"plant1": 120, "plant2": 30}
 HEATMAP_MARGIN_MIN = 90      # calculate_sunrise is up to 1 h late in March and late October (summer time)
@@ -955,6 +958,81 @@ async def get_strings(plant: Optional[str] = None, date: Optional[str] = None):
 
 
 # ── /refetch (on-demand VCOM extraction) ─────────────────────────────────────
+def _planned() -> list[dict]:
+    try:
+        actions = json.loads(ACTIONS_FILE.read_text(encoding="utf-8"))
+        return [a for a in actions if isinstance(a, dict)] if isinstance(actions, list) else []
+    except (OSError, ValueError):
+        return []
+
+
+def _when(value: Optional[str]) -> Optional[str]:
+    """'YYYY-MM-DDTHH:MM' or None; anything else is refused."""
+    if not value:
+        return None
+    try:
+        return datetime.fromisoformat(value).strftime("%Y-%m-%dT%H:%M")
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Time not understood")
+
+
+def _change_planned(change) -> dict:
+    """Apply `change(actions, now)` to the list and save it. Done work older than ACTION_KEEP_DAYS is dropped."""
+    now = datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
+    oldest = (datetime.now() - timedelta(days=ACTION_KEEP_DAYS)).strftime("%Y-%m-%dT%H:%M:%S")
+    with _marks_lock:
+        actions = [a for a in _planned() if not a.get("done_at") or a["done_at"] >= oldest]
+        change(actions, now)
+        tmp = ACTIONS_FILE.with_suffix(".tmp")
+        tmp.write_text(json.dumps(actions, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+        tmp.replace(ACTIONS_FILE)
+    return {"actions": actions}
+
+
+def _add_planned(title: str, detail: str, plant: str, start: Optional[str], end: Optional[str], alert_id: Optional[str]) -> dict:
+    alert = None
+    if alert_id:                        # the alert's own words are copied: the entry outlives the alert
+        active = _cached(LIVE_CACHE, ("alerts", plant), _all_alerts, [plant])["active"]
+        alert = next(({k: a[k] for k in ("origin", "id", "inverter", "type", "trip_time", "message")}
+                      for a in active if a["id"] == alert_id), None)
+    entry = {"id": uuid.uuid4().hex[:12], "title": title, "detail": detail, "plant": plant, "start": start, "end": end,
+             "alert": alert, "done_at": None}
+    return _change_planned(lambda actions, now: actions.append({**entry, "created_at": now}))
+
+
+@router.get("/actions")
+async def get_actions():
+    return _reply({"actions": await asyncio.to_thread(_planned)})
+
+
+@router.post("/actions")
+async def add_action(title: Optional[str] = None, detail: Optional[str] = None, plant: Optional[str] = None,
+                     start: Optional[str] = None, end: Optional[str] = None, alert: Optional[str] = None):
+    """Plan work, or keep an alert as something to do. start and end are plant time, 'YYYY-MM-DDTHH:MM'."""
+    title = (title or "").strip()[:120]
+    if not title:
+        raise HTTPException(status_code=400, detail="A title is needed")
+    start, end = _when(start), _when(end)
+    if start and end and end < start:
+        raise HTTPException(status_code=400, detail="The end is before the start")
+    return _reply(await asyncio.to_thread(_add_planned, title, (detail or "").strip()[:1000], _plant_id(plant), start, end, alert))
+
+
+@router.post("/actions/mark")
+async def mark_action(id: Optional[str] = None, do: Optional[str] = None):
+    """do: done | reopen | delete."""
+    if do not in ("done", "reopen", "delete") or not id:
+        raise HTTPException(status_code=400, detail="Unknown action")
+
+    def change(actions: list, now: str) -> None:
+        for a in [a for a in actions if a.get("id") == id]:
+            if do == "delete":
+                actions.remove(a)
+            else:
+                a["done_at"] = now if do == "done" else None
+    return _reply(await asyncio.to_thread(_change_planned, change))
+
+
 def _trackers() -> list[dict]:
     """Every tracker's latest reading, as /api/trackers gives it, plus "stop" (see tracker_stop) and the limit used."""
     from db.db_manager import get_all_tracker_status, get_data_conn

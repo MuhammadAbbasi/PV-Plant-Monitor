@@ -79,6 +79,27 @@ data class Handled(@SerialName("do") val action: String = "", val until: String?
 @Serializable
 data class MarkResult(val marked: List<String> = emptyList())
 
+/** Work someone planned, or an alert kept as something to do; shared by every phone. [start] and [end] are plant time. */
+@Serializable
+data class PlannedAction(
+    val id: String = "",
+    val title: String = "",
+    val detail: String = "",
+    val plant: String = "",
+    val start: String? = null,
+    val end: String? = null,
+    /** The alert it was made from, as it read then. */
+    val alert: PlannedAlert? = null,
+    @SerialName("done_at") val doneAt: String? = null,
+    @SerialName("created_at") val createdAt: String? = null,
+)
+
+@Serializable
+data class PlannedAlert(val id: String = "", val inverter: String? = null, val type: String = "", val message: String = "")
+
+@Serializable
+data class PlannedActions(val actions: List<PlannedAction> = emptyList())
+
 @Serializable
 data class ChartResponse(
     val plant: String = "",

@@ -133,6 +133,18 @@ class Api(private val session: Session) {
         call("api/mobile/alerts/mark", MarkResult.serializer(), "plant" to plant, "ids" to ids.joinToString(","),
             "do" to action, "hours" to hours?.toString(), method = "POST", body = OnceOnly, http = freshClient)
 
+    suspend fun actions(): ApiResult<PlannedActions> = call("api/mobile/actions", PlannedActions.serializer())
+
+    /** [start] and [end] are plant time, 'YYYY-MM-DDTHH:MM'; [alertId] keeps that alert's words with the entry. */
+    suspend fun addAction(title: String, detail: String, plant: String, start: String?, end: String?, alertId: String?): ApiResult<PlannedActions> =
+        call("api/mobile/actions", PlannedActions.serializer(), "title" to title, "detail" to detail, "plant" to plant,
+            "start" to start, "end" to end, "alert" to alertId, method = "POST", body = OnceOnly, http = freshClient)
+
+    /** [action]: done, reopen or delete. */
+    suspend fun markAction(id: String, action: String): ApiResult<PlannedActions> =
+        call("api/mobile/actions/mark", PlannedActions.serializer(), "id" to id, "do" to action,
+            method = "POST", body = OnceOnly, http = freshClient)
+
     suspend fun refetch(plant: String): ApiResult<RefetchStart> =
         call("api/mobile/refetch", RefetchStart.serializer(), "plant" to plant,
             method = "POST", body = OnceOnly, http = freshClient)
