@@ -50,6 +50,7 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.pvmonitor.data.Api
+import com.example.pvmonitor.data.InverterStrings
 import com.example.pvmonitor.data.HeatmapResponse
 import com.example.pvmonitor.data.Plant
 import com.example.pvmonitor.data.PlantStrings
@@ -79,14 +80,17 @@ internal fun StringsTab(
     var chosen by rememberSaveable { mutableStateOf<String?>(null) } // null = all inverters
     val inverter = chosen
     val plantId = heatmap.value?.plant
-    val (all, refreshAll) = rememberPolled(plantId?.takeIf { chosen == null }?.let { "strings:$it:$today" }, intervalMs = 5 * 60_000L) {
+    val (all, refreshAll) = rememberPolled(plantId?.let { "strings:$it:$today" }, intervalMs = 5 * 60_000L) {
         api.strings(plantId!!, today.toString())
     }
     val overview = remember(all.value, ids) { all.value?.let { Overview(it, ids) } }
-    // The route builds the whole plant's state on every call: not every minute.
-    val (strings, refreshStrings) = rememberPolled(inverter?.let { "strings:$it:$today" }, intervalMs = 5 * 60_000L) {
-        api.inverterStrings(inverter!!, today.toString())
-    }
+    // One inverter is a slice of the same answer: whatever source filled it (VCOM or the Logger4000) fills both views.
+    val strings = Loaded(
+        all.value?.takeIf { inverter != null }?.let { InverterStrings(it.byInverter[inverter].orEmpty(), false) }, all.error, all.loading,
+    )
+    val refreshStrings = refreshAll
+    val mppts = all.value?.per == "mppt"
+    val thing = if (mppts) "MPPT" else "string"
     val seen = remember { reloads }
     LaunchedEffect(reloads) { if (reloads != seen) { refreshStrings(); refreshAll() } } // a finished extraction
     val data = strings.value
@@ -126,7 +130,7 @@ internal fun StringsTab(
                 return@ScreenList
             }
             if (overview.rows.all { it.cells.isEmpty() }) {
-                item { Text("No string data today.") }
+                item { EmptyState("No $thing data today") }
                 return@ScreenList
             }
             item {
@@ -135,7 +139,9 @@ internal fun StringsTab(
                     MatrixLegend()
                     StringMatrix(overview) { chosen = it }
                     Text(
-                        "One square per string, in MPPT order" + (all.value?.time?.let { " · read at $it" } ?: "") + ". Tap a row for its inverter.",
+                        (if (mppts) "One square per MPPT, amps per connected string" else "One square per string, in MPPT order") +
+                            (all.value?.time?.let { " · read at $it" } ?: "") +
+                            (if (all.value?.source == "logger") " from the Logger4000" else "") + ". Tap a row for its inverter.",
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
@@ -162,7 +168,7 @@ internal fun StringsTab(
             return@ScreenList
         }
         if (data.inputs.isEmpty()) {
-            item { Text("No string data for this inverter today.") }
+            item { EmptyState("No $thing data for this inverter today") }
             return@ScreenList
         }
         if (data.commsLost) item {
@@ -177,7 +183,7 @@ internal fun StringsTab(
             val average = wired.firstOrNull { it.status != null }?.inverterAverage
             PlainCard(Modifier.alpha(dim).semantics(mergeDescendants = true) {}, spacing = 4.dp) {
                 Text(
-                    if (average != null) "Inverter average" else "Median string current",
+                    if (mppts) "Plant median per string" else if (average != null) "Inverter average" else "Median string current",
                     style = MaterialTheme.typography.labelMedium, color = mutedOn(old),
                 )
                 Measure(amps(if (data.commsLost) null else average ?: mid), MaterialTheme.typography.displaySmall, dimmed = old)
@@ -185,9 +191,9 @@ internal fun StringsTab(
                 val silent = kinds.count { it == StringClass.NODATA }
                 Text(
                     listOfNotNull(
-                        "$bad of ${wired.size} strings need attention".takeIf { bad > 0 },
-                        "$silent of ${wired.size} strings have no data".takeIf { silent > 0 },
-                    ).joinToString("\n").ifEmpty { "No string warnings" },
+                        "$bad of ${wired.size} ${thing}s need attention".takeIf { bad > 0 },
+                        "$silent of ${wired.size} ${thing}s have no data".takeIf { silent > 0 },
+                    ).joinToString("\n").ifEmpty { "No $thing warnings" },
                 )
             }
         }
@@ -227,9 +233,10 @@ private class Overview(data: PlantStrings, ids: List<String>) {
         // The plant's own order; an inverter the list does not know still gets its row.
         rows = (ids + (data.byInverter.keys - ids.toSet()).sorted()).map { id ->
             MatrixRow(id, data.byInverter[id].orEmpty().mapIndexed { i, s ->
-                val kind = stringClass(s.status, s.current, null, s.reserve)
+                val kind = stringClass(s.status, s.current, s.inverterAverage, s.reserve)
                 if (kind == StringClass.LOW || kind == StringClass.ZERO) found += Triple(id, s, kind)
-                (s.mppt?.let { (it - 1) * 2 + if (s.letter == "B") 1 else 0 } ?: i) to kind
+                // Inputs A and B of an MPPT sit side by side; a plant measured per MPPT has one square each.
+                (s.mppt?.takeIf { s.letter.isNotEmpty() }?.let { (it - 1) * 2 + if (s.letter == "B") 1 else 0 } ?: i) to kind
             })
         }
         problems = found.sortedBy { it.third != StringClass.ZERO } // no current first; stable, so plant order within
@@ -237,7 +244,7 @@ private class Overview(data: PlantStrings, ids: List<String>) {
         val kinds = rows.flatMap { r -> r.cells.map { it.second } }
         fun count(k: StringClass) = kinds.count { it == k }
         summary = listOfNotNull(
-            "${kinds.count { it != StringClass.RESERVE }} strings",
+            "${kinds.count { it != StringClass.RESERVE }} ${if (data.per == "mppt") "MPPTs" else "strings"}",
             count(StringClass.ZERO).takeIf { it > 0 }?.let { "$it no current" },
             count(StringClass.LOW).takeIf { it > 0 }?.let { "$it low" },
             count(StringClass.NODATA).takeIf { it > 0 }?.let { "$it no data" },

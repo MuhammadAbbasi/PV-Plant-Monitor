@@ -71,7 +71,9 @@ import com.example.pvmonitor.logic.trackerText
 import java.time.Duration
 import java.time.LocalDateTime
 import java.time.temporal.ChronoUnit
+import java.time.format.DateTimeFormatter
 import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.floor
 import kotlinx.coroutines.delay
@@ -312,7 +314,7 @@ private fun HistorySheet(api: Api, tracker: Tracker, shared: Boolean, onDismiss:
                     AngleChart(data, angles.actual, angles.target, body)
                     Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                         LegendItem("Actual angle", MaterialTheme.colorScheme.primary)
-                        LegendItem("Target angle", MaterialTheme.colorScheme.onSurface, dashed = true)
+                        LegendItem("Target angle", warningTint)
                     }
                 }
             }
@@ -327,7 +329,8 @@ private fun AngleChart(data: TrackerHistory, actual: List<Double?>, target: List
     val style = TextStyle(color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = MaterialTheme.typography.labelSmall.fontSize)
     val grid = MaterialTheme.colorScheme.outlineVariant
     val actualColor = MaterialTheme.colorScheme.primary
-    val targetColor = MaterialTheme.colorScheme.onSurface
+    val targetColor = warningTint
+    val cross = MaterialTheme.colorScheme.onSurface
     val times = remember(data) { data.times.map(::serverTime) }
     val known = times.filterNotNull()
     if (known.isEmpty()) {
@@ -341,9 +344,29 @@ private fun AngleChart(data: TrackerHistory, actual: List<Double?>, target: List
     val description = "Tracker angle from ${degrees(values.min())} to ${degrees(values.max())}, " +
         "latest actual ${degrees(actual.lastOrNull { it != null })}, latest target ${degrees(target.lastOrNull { it != null })}"
 
-    Canvas(modifier.semantics { contentDescription = description }) {
+    // The finger's place as a fraction of the plot; the reading shown is the one nearest in time.
+    var touched by remember(data) { mutableStateOf<Float?>(null) }
+    val picked = touched?.let { f ->
+        val at = known.first().plusSeconds((f * span).toLong())
+        times.indices.filter { times[it] != null }.minByOrNull { abs(Duration.between(times[it], at).seconds) }
+    }
+    Readout(
+        picked?.let { i ->
+            listOfNotNull(
+                times[i]?.format(DateTimeFormatter.ofPattern("d MMM HH:mm", Locale.US)),
+                "actual ${degrees(actual.getOrNull(i))}", "target ${degrees(target.getOrNull(i))}",
+            ).joinToString(" · ")
+        },
+        "Touch the graph to read the angles at a time",
+    )
+    var plotLeft by remember { mutableStateOf(0f) }
+    Canvas(
+        modifier.semantics { contentDescription = description }
+            .scrub(data) { x, width -> touched = ((x - plotLeft) / (width - plotLeft).coerceAtLeast(1f)).coerceIn(0f, 1f) },
+    ) {
         val labels = listOf(low, (low + high) / 2, high).map { it to measurer.measure("${it.toInt()}°", style) }
         val left = labels.maxOf { it.second.size.width } + 8.dp.toPx()
+        plotLeft = left
         val line = labels[0].second.size.height.toFloat()
         val top = line / 2
         val bottom = size.height - line - 8.dp.toPx()
@@ -374,7 +397,14 @@ private fun AngleChart(data: TrackerHistory, actual: List<Double?>, target: List
             }
             drawPath(path, color, style = stroke)
         }
+        // Target first and thinner, so where the tracker follows it the actual line lies on top and both stay readable.
+        curve(target, Stroke(2.dp.toPx()), targetColor)
         curve(actual, Stroke(3.dp.toPx()), actualColor)
-        curve(target, Stroke(1.5.dp.toPx(), pathEffect = PathEffect.dashPathEffect(floatArrayOf(6.dp.toPx(), 4.dp.toPx()))), targetColor)
+        picked?.let { i ->
+            val px = x(i) ?: return@let
+            drawLine(cross, Offset(px, top), Offset(px, bottom))
+            target.getOrNull(i)?.let { drawCircle(targetColor, 4.dp.toPx(), Offset(px, y(it))) }
+            actual.getOrNull(i)?.let { drawCircle(actualColor, 4.dp.toPx(), Offset(px, y(it))) }
+        }
     }
 }

@@ -384,6 +384,31 @@ def test_strings():
     assert s["time"] == "11:40" and s["inverters"]["TX1-01"] == [
         {"mppt": 1, "input_letter": "A", "current": 9.1, "status": "normal", "is_reserve": False, "ratio": 1.0, "inverter_avg": 9.1}]
     assert api._strings("plant2", "2026-01-02")["inverters"] == {}
+    MAM.load_snapshot = lambda d=None: {"mppts": {
+        "1.1:10": {"status": "green", "per_string_a": 8.0, "ratio_pct": 101.0, "median_a": 7.9, "ora": "10:00"},
+        "1.1:2": {"status": "yellow", "per_string_a": 5.5, "ratio_pct": 70.0, "median_a": 7.9, "ora": "10:00"}}}
+    m = api._strings("plant2", "2026-01-02")
+    assert (m["time"], m["per"], [x["mppt"] for x in m["inverters"]["1.1"]]) == ("10:00", "mppt", [2, 10])
+    assert m["inverters"]["1.1"][0] == {"mppt": 2, "input_letter": "", "current": 5.5, "status": "under_observation",
+                                        "is_reserve": False, "ratio": 0.7, "inverter_avg": 7.9}
+    DB.get_latest_string_telemetry = lambda day: {"latest_ora": "", "inverters": {}}     # VCOM has nothing
+    with tempfile.TemporaryDirectory() as tmp:
+        api.LIVE_FILE, api.MAPPING_FILE = Path(tmp) / "live.json", Path(tmp) / "map.json"
+        api.MAPPING_FILE.write_text(json.dumps({"col_to_info": {"c": {
+            "inverter_id": "TX1-01", "mppt": 2, "input_number": 2, "is_reserve": True}}}))
+        def live(day, **inv):
+            api.TODAY_CACHE.clear()
+            api.LIVE_FILE.write_text(json.dumps({"timestamp": f"{day}T08:05:00", "transformers": [{"tx": "TX1", "inverters": [
+                {"num": 1, "online": True, "run": True, "a": [8.0, 0.0, 6.0, 0.0], **inv}]}]}))
+            return api._strings("plant1", api._today())
+        s = live(api._today())
+        assert (s["source"], s["time"]) == ("logger", "08:05")
+        assert [(x["mppt"], x["input_letter"], x["current"], x["status"]) for x in s["inverters"]["TX1-01"]] == [
+            (1, "A", 8.0, None), (1, "B", 0.0, None), (2, "A", 6.0, None), (2, "B", 0.0, "reserve")]
+        assert s["inverters"]["TX1-01"][0]["inverter_avg"] == 7.0 and s["inverters"]["TX1-01"][0]["ratio"] == 1.143
+        assert {x["status"] for x in live(api._today(), run=False)["inverters"]["TX1-01"]} == {"offline", "reserve"}
+        assert live("2020-01-01")["inverters"] == {}                                    # an old reading is not today's
+        assert api._strings("plant1", "2026-01-02")["source"] == "vcom"                 # past days: VCOM only
 
 def test_heatmap_window():
     setup()

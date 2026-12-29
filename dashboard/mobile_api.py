@@ -27,6 +27,8 @@ logger = logging.getLogger(__name__)
 
 ROOT = Path(__file__).resolve().parent.parent
 POWER_LIMIT_FILE = ROOT / "db" / "power_limit.json"
+LIVE_FILE = ROOT / "db" / "plant_live.json"                 # the Logger4000's last reading of every inverter
+MAPPING_FILE = ROOT / "configuration" / "mppt_string_mapping.json"
 LIMIT_HISTORY_DB = ROOT / "db" / "power_limit_history.db"   # Logger4000 readings per inverter, about every 5 minutes
 ISO_ALARM_KOHM = 50                                         # the watchdog's insulation alarm threshold
 PLANT1_BUSY = ROOT / ".extraction_busy"         # written by vcom_monitor.py while it extracts
@@ -780,12 +782,63 @@ STRING_FIELDS = ("mppt", "input_letter", "current", "status", "is_reserve", "rat
 def _strings(pid: str, day: str) -> dict:
     """Every string input of the plant at its newest reading, with the verdict the web map shows. Plant 1 only."""
     if pid != "plant1":
-        return {"plant": pid, "date": day, "time": None, "inverters": {}}
+        time, inverters = _try("plant2 mppts", (None, {}), _plant2_mppts, day)
+        return {"plant": pid, "date": day, "time": time, "inverters": inverters, "source": "vcom", "per": "mppt"}
     from db.db_manager import get_latest_string_telemetry
-    t = get_latest_string_telemetry(day)
-    return {"plant": pid, "date": day, "time": t.get("latest_ora") or None,
-            "inverters": {inv: [{k: s.get(k) for k in STRING_FIELDS} for s in rows]
-                          for inv, rows in (t.get("inverters") or {}).items()}}
+    t = _try("vcom strings", {}, get_latest_string_telemetry, day)
+    out = {"plant": pid, "date": day, "time": t.get("latest_ora") or None, "source": "vcom", "per": "string",
+           "inverters": {inv: [{k: s.get(k) for k in STRING_FIELDS} for s in rows]
+                         for inv, rows in (t.get("inverters") or {}).items()}}
+    if not out["inverters"] and day == _today():        # VCOM has nothing: the Logger4000's own string currents
+        time, inverters = _try("logger strings", (None, {}), _live_strings, day)
+        out.update(time=time, inverters=inverters, source="logger")
+    return out
+
+
+def _live_strings(day: str) -> tuple[Optional[str], dict]:
+    """(HH:MM, {inverter: inputs}) from the Logger4000's last reading: its String 1..24 are inputs A and B of
+    MPPT 1..12. No verdict is sent for a running inverter: the phone compares each string with the others."""
+    live = json.loads(LIVE_FILE.read_text("utf-8"))
+    stamp = str(live.get("timestamp") or "")
+    if stamp[:10] != day:
+        return None, {}
+    reserve = set()
+    if MAPPING_FILE.exists():
+        reserve = {(v["inverter_id"], int(v["mppt"]), int(v["input_number"]))
+                   for v in json.loads(MAPPING_FILE.read_text("utf-8")).get("col_to_info", {}).values() if v.get("is_reserve")}
+    out = {}
+    for tx in live.get("transformers") or []:
+        for i in tx.get("inverters") or []:
+            inv, amps = f"{tx['tx']}-{i['num']:02d}", [num(a) for a in i.get("a") or []]
+            spare = [(inv, k // 2 + 1, k % 2 + 1) in reserve for k in range(len(amps))]
+            producing = [a for a, r in zip(amps, spare) if not r and a is not None and a > 0.5]
+            mean = round(sum(producing) / len(producing), 2) if producing else None
+            answers = bool(i.get("online")) and i.get("answered", True) and not tx.get("error")
+            out[inv] = [{"mppt": k // 2 + 1, "input_letter": "AB"[k % 2], "current": a if answers else None,
+                         # not running, or no string above 0.5 A yet (dawn): nothing to judge a string by
+                         "status": "reserve" if r else None if answers and i.get("run") and mean else "offline", "is_reserve": r,
+                         "ratio": round(a / mean, 3) if answers and a is not None and mean else None, "inverter_avg": mean}
+                        for k, (a, r) in enumerate(zip(amps, spare))]
+    return stamp[11:16] or None, out
+
+
+_MPPT_STATUS = {"green": "normal", "yellow": "under_observation", "red": "disconnected"}
+
+
+def _plant2_mppts(day: str) -> tuple[Optional[str], dict]:
+    """(HH:MM, {inverter: one entry per MPPT}): VCOM gives this plant the current of an MPPT, not of a string.
+    `current` is per connected string, so MPPTs with 3 and 4 strings compare."""
+    mppts = _plant2_day(day).get("mppts") or {}
+    out, time = {}, None
+    for key, m in sorted(mppts.items(), key=lambda kv: (kv[0].split(":")[0], int(kv[0].split(":")[1]))):
+        inv, n = key.split(":")
+        ratio = num(m.get("ratio_pct"))
+        out.setdefault(inv, []).append({
+            "mppt": int(n), "input_letter": "", "current": num(m.get("per_string_a")),
+            "status": _MPPT_STATUS.get(m.get("status"), "offline"), "is_reserve": False,
+            "ratio": None if ratio is None else round(ratio / 100, 3), "inverter_avg": num(m.get("median_a"))})
+        time = m.get("ora") or time
+    return time, out
 
 
 @router.get("/strings")

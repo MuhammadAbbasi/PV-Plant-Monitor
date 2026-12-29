@@ -85,7 +85,7 @@ var chartFullScreen by mutableStateOf(false)
 fun PlantScreen(plantId: String, nav: NavController, api: Api, plants: Loaded<PlantsResponse>, refreshPlants: () -> Unit) {
     val tabs = listOfNotNull(
         "Overview", "Map", "Inverters", "Heatmap",
-        "Trackers".takeIf { plantId == "plant1" }, "Strings".takeIf { plantId == "plant1" },
+        "Trackers".takeIf { plantId == "plant1" }, "Strings",
         "Sensors",
     )
     var tab by rememberSaveable { mutableStateOf("Overview") }

@@ -311,11 +311,17 @@ private fun inputsOf(rows: List<JsonElement>) = rows
 
 /** GET /api/mobile/strings: every inverter's inputs at the newest reading. */
 @Serializable
-data class PlantStringsDto(val time: String? = null, val inverters: Map<String, List<JsonElement>> = emptyMap())
+data class PlantStringsDto(
+    val time: String? = null, val inverters: Map<String, List<JsonElement>> = emptyMap(),
+    val source: String = "vcom", val per: String = "string",
+)
 
-class PlantStrings(val time: String?, val byInverter: Map<String, List<StringInput>>)
+/** [source]: vcom or logger. [per]: "string", or "mppt" where the plant only measures whole MPPTs. */
+class PlantStrings(
+    val time: String?, val byInverter: Map<String, List<StringInput>>, val source: String = "vcom", val per: String = "string",
+)
 
-internal fun plantStringsOf(dto: PlantStringsDto) = PlantStrings(dto.time, dto.inverters.mapValues { inputsOf(it.value) })
+internal fun plantStringsOf(dto: PlantStringsDto) = PlantStrings(dto.time, dto.inverters.mapValues { inputsOf(it.value) }, dto.source, dto.per)
 
 /** GET /api/link_status */
 @Serializable
