@@ -26,15 +26,6 @@ def plant_state(age_s: int | None, is_daylight: bool, has_data_today: bool, stal
     return "ok"
 
 
-def at_night(live: dict, age_s: int | None, stale_after_s: int = 2700) -> dict:
-    """After dark the last daylight reading is not what the plant does now: an old one is shown as zero.
-    The day's energy stays. A reading that is still fresh (a plant that reports through the night) is kept."""
-    if age_s is None or age_s <= stale_after_s:
-        return live
-    zero = lambda v: None if v is None else 0.0
-    return {**live, "power_kw": zero(live.get("power_kw")), "poa_wm2": zero(live.get("poa_wm2")), "pr": None}
-
-
 def to_iso(ts: str | None, date_str: str | None = None) -> str | None:
     """ISO 'YYYY-MM-DDTHH:MM:SS' from a full timestamp, or from 'HH:MM' plus date_str; None if unparsable."""
     if not isinstance(ts, str):

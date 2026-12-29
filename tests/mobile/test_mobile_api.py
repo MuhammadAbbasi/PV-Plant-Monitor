@@ -3,6 +3,7 @@ import asyncio
 import json
 import os
 import sys
+import sqlite3
 import tempfile
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -103,6 +104,7 @@ def setup(snap=None, latest=TODAY, history=None, mam=None):
     for cache in (api.LIVE_CACHE, api.TODAY_CACHE, api.ENERGY_CACHE, api.PAST_CACHE):
         cache.clear()
     SUN[:] = [0.0, 23.59]
+    api.LIMIT_HISTORY_DB = Path("no-logger-history.db")       # never the live one
     DB.get_latest_snapshot_date = lambda: latest
     DB.load_latest_valid_snapshot = lambda d: snap
     DB.load_latest_snapshot = lambda d: snap if d == latest else None
@@ -147,12 +149,19 @@ def test_plants_ok():
     del FILL.filled_minutes                                         # provenance unreadable
     assert (plant("plant1")["source"], plant("plant1")["state"]) == ("vcom", "ok")
     SUN[:] = [25.0, 26.0]
-    assert (plant("plant1")["state"], plant("plant1")["power_kw"]) == ("night", 1800.0)   # still reporting: kept
-    if NOW.hour >= 1:                                               # the last daylight reading is not "now"
-        setup(plant1(read_at=ago(minutes=50)))
-        SUN[:] = [25.0, 26.0]
-        p = plant("plant1")
-        assert (p["state"], p["power_kw"], p["pr"], p["energy_today_kwh"]) == ("night", 0.0, None, 31200.0), p
+    assert (plant("plant1")["state"], plant("plant1")["power_kw"]) == ("night", 1800.0)   # the reading itself, never a zero
+    if NOW.hour >= 1:                                               # the logger read later than the analysis did
+        with tempfile.TemporaryDirectory() as tmp:
+            setup(plant1(read_at=ago(minutes=50)))
+            api.LIMIT_HISTORY_DB = Path(tmp) / "h.db"
+            conn = sqlite3.connect(api.LIMIT_HISTORY_DB)
+            conn.execute("CREATE TABLE plant_power (ts TEXT, total_kw REAL, tx1_kw REAL, tx2_kw REAL, tx3_kw REAL, tx_ok INTEGER)")
+            at = lambda m: ago(minutes=m).strftime("%Y-%m-%dT%H:%M:%S")
+            conn.executemany("INSERT INTO plant_power VALUES (?,?,0,0,0,?)", [(at(20), 31.5, 3), (at(5), 9.0, 2), (at(55), 700.0, 3)])
+            conn.commit(); conn.close()
+            p = plant("plant1")
+            assert (p["power_kw"], p["source"], p["pr"], p["data_time"]) == (31.5, "logger", None, at(20)), p
+            assert 1140 <= p["age_s"] < 1320 and p["energy_today_kwh"] == 31200.0
 
 def test_plant_poa_from_the_table_when_the_snapshot_has_none():
     minute = NOW.hour * 60 + NOW.minute

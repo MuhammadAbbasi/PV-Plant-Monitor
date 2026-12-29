@@ -18,7 +18,7 @@ from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 
-from dashboard.mobile_logic import (SLOT_TIMES, TtlCache, at_night, day_slots, dedupe_alerts, heat_row, logger_source,
+from dashboard.mobile_logic import (SLOT_TIMES, TtlCache, day_slots, dedupe_alerts, heat_row, logger_source,
                                     keep_strings, merge_power, minute_of, newest_slot, normalize_alert, num, plant_state,
                                     power_limit_alerts, string_verdicts, to_iso, unless_missing)
 from plants import plant_name
@@ -275,6 +275,19 @@ def _plant2_live(snap: dict) -> dict:
     }
 
 
+def _logger_power(day: str) -> Optional[tuple[str, float]]:
+    """(ISO time, kW) of the day's newest Logger4000 plant reading in which all three cabins answered."""
+    if not LIMIT_HISTORY_DB.exists():
+        return None
+    conn = sqlite3.connect(LIMIT_HISTORY_DB, timeout=5)     # only ever read here
+    try:
+        row = conn.execute("SELECT ts, total_kw FROM plant_power WHERE ts >= ? AND ts < ? AND tx_ok = 3 "
+                           "AND total_kw IS NOT NULL ORDER BY ts DESC LIMIT 1", (day, day + "T99")).fetchone()
+    finally:
+        conn.close()
+    return (row[0][:19], round(float(row[1]), 1)) if row else None
+
+
 def _plant(pid: str) -> dict:
     out = _empty_plant(pid)
     snap, day = _snapshot(pid)
@@ -293,9 +306,15 @@ def _plant(pid: str) -> dict:
     if day != _today():
         return out                      # values of an older day are never shown as current
     live = (_plant1_live if pid == "plant1" else _plant2_live)(snap)
+    if pid == "plant1":                 # a measured reading newer than the analysis has, never an invented value
+        newer = _try("logger power", None, _logger_power, day)
+        if newer and (out["data_time"] is None or newer[0] > out["data_time"]):
+            out["data_time"], out["age_s"] = newer[0], _age_s(newer[0])
+            minute = minute_of(newer[0][11:16])
+            live.update(power_kw=newer[1], source="logger", logger_since=live.get("logger_since") or newer[0][11:16],
+                        pr=None, poa_wm2=_try("plant1 POA", None, _recent_poa, minute))
     age = None if live["power_kw"] is None else out["age_s"]
-    state = plant_state(age, _is_daylight(), True)
-    return {**out, **(at_night(live, age) if state == "night" else live), "state": state}
+    return {**out, **live, "state": plant_state(age, _is_daylight(), True)}
 
 
 def _plants() -> dict:
