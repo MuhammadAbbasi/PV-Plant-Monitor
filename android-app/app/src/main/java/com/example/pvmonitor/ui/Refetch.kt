@@ -187,7 +187,10 @@ internal fun FetchNewData(fetch: Refetch, api: Api, plant: String) {
  * (every 5 min). The server keeps each command's state, so nothing is held here beyond the last answer.
  */
 @Composable
-private fun PlantPcReads(api: Api, reveal: () -> Unit, onNewData: () -> Unit) {
+internal fun PlantPcReads(
+    api: Api, reveal: () -> Unit,
+    sources: List<Pair<String, String>> = listOf("tracker" to "Trackers", "logger" to "Logger4000"), onNewData: () -> Unit,
+) {
     val env = LocalPollEnv.current
     val owner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
@@ -228,9 +231,8 @@ private fun PlantPcReads(api: Api, reveal: () -> Unit, onNewData: () -> Unit) {
     }
     // One row per source: its name, how the last read went, and the button to read again.
     PlainCard(Modifier.semantics { liveRegion = LiveRegionMode.Polite }, spacing = 4.dp) {
-        for ((source, name, read) in listOf(
-            Triple("tracker", "Trackers", state?.tracker), Triple("logger", "Logger4000", state?.logger),
-        )) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        for ((source, name) in sources) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            val read = if (source == "tracker") state?.tracker else state?.logger
             Column(Modifier.weight(1f)) {
                 Text(name, style = MaterialTheme.typography.titleSmall)
                 Text(
@@ -252,7 +254,7 @@ private fun PlantPcReads(api: Api, reveal: () -> Unit, onNewData: () -> Unit) {
                 modifier = Modifier.heightIn(min = 48.dp),
             ) { Text(if (read?.status in READ_PENDING) "Reading" else "Read now") }
         }
-        if (pending) LinearProgressIndicator(Modifier.fillMaxWidth())
+        if (sources.any { (if (it.first == "tracker") state?.tracker else state?.logger)?.status in READ_PENDING }) LinearProgressIndicator(Modifier.fillMaxWidth())
         error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
     }
 }

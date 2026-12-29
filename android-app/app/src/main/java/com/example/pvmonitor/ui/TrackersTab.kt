@@ -140,6 +140,12 @@ internal fun TrackersTab(api: Api) {
 
     ScreenList(trackers.loading || link.loading, refresh, spacing = 8.dp) {
         error?.let { item(key = "error") { ErrorBanner(it, refresh) } }
+        // The site sends by itself every half hour; this asks the plant PC for a reading now.
+        item(key = "read") {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                PlantPcReads(api, reveal = {}, sources = listOf("tracker" to "Tracker reading")) { refresh() }
+            }
+        }
         if (fleet == null) {
             item(key = "wait") { NoValueYet(trackers.error) }
             return@ScreenList
@@ -171,12 +177,7 @@ internal fun TrackersTab(api: Api) {
                 }
             }
         }
-        item(key = "note") {
-            Text(
-                "Tracker data is sent by the site on its own schedule and can't be requested from the phone.",
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
+
         items(NCUS, key = { it.first }) { (name, range) ->
             NcuLeds(name, range, fleet.byNumber, Modifier.alpha(dim)) { picked = it.tracker.key }
         }
