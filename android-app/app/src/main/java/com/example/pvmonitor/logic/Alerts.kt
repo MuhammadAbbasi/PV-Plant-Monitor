@@ -11,6 +11,16 @@ private fun rank(severity: String) = when (severity) {
     else -> 2
 }
 
+/** What decides colour, order and counts: the class when the server gives one, its severity otherwise. */
+val Alert.level: String get() = when (cls) { "now" -> "red"; "plan" -> "yellow"; "info" -> "grey"; else -> severity }
+
+/** Nobody has dealt with it yet. */
+val Alert.open: Boolean get() = handled == null
+
+/** Alerts to read, one row per plant and kind however many inverters and times it covers. */
+fun infoGroups(alerts: List<Alert>): List<List<Alert>> =
+    alerts.groupBy { listOf(it.plant, it.origin, it.type) }.values.map { g -> g.sortedBy { it.tripTime.orEmpty() } }
+
 /** Unique inside a deduplicated list, so it is also the row key. */
 fun identity(a: Alert): List<String?> =
     if (a.id.isNotBlank()) listOf(a.plant, a.origin, a.id, a.tripTime)
@@ -54,7 +64,7 @@ fun openAlerts(plants: List<Plant>, active: List<Alert>?, failing: Boolean): Ope
     if (known.isNotEmpty() && (failing || active == null)) {
         return OpenAlerts(AlertCounts(known.sumOf { it.red }, known.sumOf { it.yellow }, known.sumOf { it.grey }), true, partial)
     }
-    val listed = active?.groupingBy { rank(it.severity) }?.eachCount()?.let {
+    val listed = active?.filter { it.open }?.groupingBy { rank(it.level) }?.eachCount()?.let {
         AlertCounts(it[0] ?: 0, it[1] ?: 0, it[2] ?: 0)
     }
     return OpenAlerts(listed, false, partial || failing)
@@ -62,4 +72,4 @@ fun openAlerts(plants: List<Plant>, active: List<Alert>?, failing: Boolean): Ope
 
 /** Red, yellow, grey; newest tripTime first inside a severity, null last (same order as the server). */
 fun sortAlerts(alerts: List<Alert>): List<Alert> =
-    alerts.sortedWith(compareBy<Alert> { rank(it.severity) }.thenByDescending { it.tripTime.orEmpty() })
+    alerts.sortedWith(compareBy<Alert> { rank(it.level) }.thenByDescending { it.tripTime.orEmpty() })

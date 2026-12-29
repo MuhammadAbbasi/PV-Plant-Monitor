@@ -25,6 +25,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.MoreVert
@@ -64,6 +65,9 @@ import com.example.pvmonitor.data.Api
 import com.example.pvmonitor.data.Session
 import com.example.pvmonitor.push.createChannels
 import com.example.pvmonitor.push.registerPush
+import com.example.pvmonitor.logic.level
+import com.example.pvmonitor.logic.open
+import com.example.pvmonitor.ui.ActionsScreen
 import com.example.pvmonitor.ui.AgeChip
 import com.example.pvmonitor.ui.AlertsScreen
 import com.example.pvmonitor.ui.CriticalRed
@@ -221,6 +225,7 @@ private fun App(session: Session, cache: PollCache, pending: String?, onOpened: 
                         Text(
                             when {
                                 route == "summary" -> "Summary"
+                                route == "actions" -> "Actions"
                                 route == "more" -> "Status"
                                 route == ALERTS_ROUTE -> "Alerts"
                                 route == PLANT_ROUTE -> plantName(entry?.arguments?.getString("id").orEmpty())
@@ -255,7 +260,7 @@ private fun App(session: Session, cache: PollCache, pending: String?, onOpened: 
                                 },
                             )
                         }
-                        val red = alerts.value?.active?.count { it.severity == "red" }
+                        val red = alerts.value?.active?.count { it.level == "red" && it.open }
                         // Failing poll, never loaded, or a plant whose alerts the server does not know.
                         val incomplete = red == null || alerts.error != null || all.any { it.alerts == null }
                         IconButton(onClick = { nav.navigate("alerts") { launchSingleTop = true } }) {
@@ -293,6 +298,7 @@ private fun App(session: Session, cache: PollCache, pending: String?, onOpened: 
                 NavigationBar {
                     for ((tab, label, icon) in listOf(
                         Triple("plants", "Plants", Icons.Filled.Home),
+                        Triple("actions", "Actions", Icons.Filled.Build),
                         Triple("summary", "Summary", Icons.AutoMirrored.Filled.List),
                         Triple("more", "Status", Icons.Filled.Info),
                     )) {
@@ -321,6 +327,7 @@ private fun App(session: Session, cache: PollCache, pending: String?, onOpened: 
                     })
                 }
                 composable("plants") { PlantsScreen(api, plants, alerts.error, refreshAll, openPlant) }
+                composable("actions") { ActionsScreen(alerts, api, refreshAll, openPlant) }
                 composable("summary") { SummaryScreen(api, plants, alerts, refreshAll, openPlant) }
                 composable("more") { MoreScreen(session, api, plants, alerts.error, refreshAll, signOut) }
                 composable(
@@ -334,7 +341,7 @@ private fun App(session: Session, cache: PollCache, pending: String?, onOpened: 
                     // A plant filter asks the server, so that plant gets its own full history.
                     val (own, refreshOwn) = rememberPolled(plant?.let { "alerts:$it" }) { api.alerts(plant) }
                     AlertsScreen(
-                        if (plant == null) alerts else own,
+                        api, if (plant == null) alerts else own,
                         plants.value?.plants.orEmpty(),
                         { refreshAll(); refreshOwn() },
                         plant, origin, openPlant,

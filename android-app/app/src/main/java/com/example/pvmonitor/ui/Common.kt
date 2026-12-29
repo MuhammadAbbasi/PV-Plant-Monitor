@@ -82,6 +82,7 @@ import com.example.pvmonitor.data.ApiResult
 import com.example.pvmonitor.logic.ageLabel
 import com.example.pvmonitor.logic.clock
 import com.example.pvmonitor.logic.inverterRanges
+import com.example.pvmonitor.logic.level
 import com.example.pvmonitor.logic.plain
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.withTimeoutOrNull
@@ -442,13 +443,13 @@ fun plantName(id: String) = id.replaceFirstChar { it.uppercase() }
 
 /** One line of the message until tapped; tapped, the whole message and where it leads. */
 @Composable
-fun AlertRow(alerts: List<Alert>, openLabel: String, onOpen: () -> Unit) {
-    val alert = alerts.first() // a group differs only by inverter
+fun AlertRow(alerts: List<Alert>, openLabel: String, actions: (@Composable () -> Unit)? = null, onOpen: () -> Unit) {
+    val alert = alerts.first() // a group differs only by inverter, or for alerts to read also by time and value
     var expanded by rememberSaveable(alert.plant, alert.id, alert.tripTime) { mutableStateOf(false) }
-    val message = remember(alert.message) { plain(alert.message) }
+    val message = remember(alerts) { if (alerts.all { it.message == alert.message }) plain(alert.message) else "" }
     Card(onClick = { expanded = !expanded }, modifier = Modifier.fillMaxWidth(), colors = cardColors()) {
         Row(Modifier.padding(start = 16.dp, top = 16.dp, end = 16.dp, bottom = if (expanded) 4.dp else 16.dp)) {
-            SeverityIcon(alert.severity)
+            SeverityIcon(alert.level)
             Column(Modifier.padding(start = 16.dp).weight(1f).animateContentSize()) {
                 Text(
                     listOfNotNull(plantName(alert.plant), if (alerts.size == 1) alert.inverter else "${alerts.size} inverters").joinToString(" · "),
@@ -468,6 +469,7 @@ fun AlertRow(alerts: List<Alert>, openLabel: String, onOpen: () -> Unit) {
                     )
                 }
                 if (expanded) TextButton(onClick = onOpen, contentPadding = PaddingValues(0.dp)) { Text(openLabel) }
+                actions?.invoke()
             }
         }
     }

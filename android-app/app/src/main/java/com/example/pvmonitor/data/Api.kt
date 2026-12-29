@@ -128,6 +128,11 @@ class Api(private val session: Session) {
         call("api/mobile/devices", JsonObject.serializer(), method = "DELETE", body = tokenBody(token),
             auth = auth, http = quickClient).discard()
 
+    /** [action]: done, read, later (with [hours]) or reopen; the mark is shared by every phone. */
+    suspend fun markAlerts(plant: String, ids: List<String>, action: String, hours: Int? = null): ApiResult<MarkResult> =
+        call("api/mobile/alerts/mark", MarkResult.serializer(), "plant" to plant, "ids" to ids.joinToString(","),
+            "do" to action, "hours" to hours?.toString(), method = "POST", body = OnceOnly, http = freshClient)
+
     suspend fun refetch(plant: String): ApiResult<RefetchStart> =
         call("api/mobile/refetch", RefetchStart.serializer(), "plant" to plant,
             method = "POST", body = OnceOnly, http = freshClient)

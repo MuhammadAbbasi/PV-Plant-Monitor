@@ -155,4 +155,16 @@ class LogicTest {
         assertEquals("TX3-INV01 – TX3-INV12", inverterRanges(groups[0].mapNotNull { it.inverter }))
         assertEquals("A1, A2, A4 – A6, B", inverterRanges(listOf("B", "A5", "A1", "A2", "A4", "A6", "A1")))
     }
+
+    @Test fun alertClass_decidesLevelCountsAndGroups() {
+        fun a(id: String, cls: String, severity: String = "red", handled: Boolean = false, trip: String = "t") = Alert(
+            id = id, plant = "p", type = "PR", severity = severity, tripTime = trip, inverter = id, cls = cls,
+            handled = if (handled) com.example.pvmonitor.data.Handled("done") else null,
+        )
+        // A red PR alert the server classes as "info" is grey; without a class the severity stands.
+        assertEquals(listOf("grey", "red", "red"), listOf(a("1", "info"), a("2", "now", "grey"), a("3", "")).map { it.level })
+        val active = listOf(a("1", "now"), a("2", "now", handled = true), a("3", "info"), a("4", "info", trip = "s"), a("5", "plan"))
+        assertEquals(AlertCounts(1, 1, 2), openAlerts(emptyList(), active, false).counts)   // the handled one is not open
+        assertEquals(listOf(listOf("4", "3")), infoGroups(active.filter { it.cls == "info" }).map { g -> g.map { it.id } })
+    }
 }

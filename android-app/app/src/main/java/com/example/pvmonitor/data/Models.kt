@@ -66,7 +66,18 @@ data class Alert(
     @SerialName("trip_time") val tripTime: String? = null,
     @SerialName("recovery_time") val recoveryTime: String? = null,
     val message: String = "",
+    /** now (act at once) | plan (act in time) | info (read only); empty from a server that does not class alerts. */
+    @SerialName("class") val cls: String = "",
+    /** What someone already did with it, on any phone; null while it is open. */
+    val handled: Handled? = null,
 )
+
+/** [action]: done | read | later, the last one until [until]. */
+@Serializable
+data class Handled(@SerialName("do") val action: String = "", val until: String? = null, val at: String? = null)
+
+@Serializable
+data class MarkResult(val marked: List<String> = emptyList())
 
 @Serializable
 data class ChartResponse(
