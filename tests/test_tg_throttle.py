@@ -22,9 +22,9 @@ def test_settle():
     assert _tg_settled({"id": "DC_TX2-12_MPPT_9", "trip_time": None}, NOW, {})
 
 
-def test_iso_hysteresis():
+def test_iso_limit():
     assert iso_fault_active(47, False) and not iso_fault_active(53, False)
-    assert iso_fault_active(53, True) and not iso_fault_active(61, True)   # 47 -> 53 -> 47 is one fault, not three messages
+    assert not iso_fault_active(50, True) and not iso_fault_active(53, True)   # at the limit or above: cleared
     assert iso_fault_active(None, True) and not iso_fault_active(None, False)
 
 
@@ -76,5 +76,5 @@ if __name__ == "__main__":
     test_sky()
     test_settle()
     test_retrip()
-    test_iso_hysteresis()
+    test_iso_limit()
     print("OK")

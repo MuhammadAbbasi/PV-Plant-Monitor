@@ -172,15 +172,14 @@ _tg_cooldown: dict = {}
 _tg_recent: dict = {}
 TG_SETTLE_SEC = 600     # a device alarm must stay active this long before its first message
 TG_RETRIP_SEC = 3600    # cleared and tripped again: at most one message an hour per alarm
-ISO_TRIP_KOHM = 50.0    # insulation fault below this ...
-ISO_CLEAR_KOHM = 60.0   # ... and it clears only above this: on a damp morning half the plant wobbles around 50
+ISO_TRIP_KOHM = 50.0    # insulation fault below this; at 50 or above it is cleared
 
 
 def iso_fault_active(value, was_active: bool) -> bool:
-    """Insulation fault with hysteresis. A missing reading keeps the state it had."""
+    """Insulation fault. A missing reading keeps the state it had."""
     if value is None:
         return was_active
-    return value < (ISO_CLEAR_KOHM if was_active else ISO_TRIP_KOHM)
+    return value < ISO_TRIP_KOHM
 
 
 SKY_WINDOW_MIN = 45      # irradiance looked at, back from its newest sample
