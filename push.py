@@ -32,7 +32,7 @@ MAX_BODY = 1000            # FCM caps a data message at 4 KB
 QUIET_S = 8 * 3600         # one "critical" and one "no longer critical" push per alert in this time: an alarm that
                            # clears and trips again is already known to whoever is working on it
 SETTLE_S = 600             # same rule as Telegram (processor_watchdog_final._tg_settled): these alarms must stay
-SETTLING = (("SUB_OFFLINE_", "DC_", "PLANT_LINK_"), ("_COMMS_LOST", "_LOW_AC", "_LOW_PR"))   # active 10 minutes first
+SETTLING = (("SUB_OFFLINE_", "DC_", "PLANT_LINK_", "ISO_"), ("_COMMS_LOST", "_LOW_AC", "_LOW_PR"))   # active 10 minutes first
 DEBOUNCED = ("ac_drop", "plant_outage", "cabin_offline")   # categories Telegram holds until crit_passes is reached
 
 _init_lock = threading.Lock()

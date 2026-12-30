@@ -4,7 +4,7 @@ import sys
 from datetime import datetime, timedelta
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
-from processor_watchdog_final import _tg_settled, irradiance_unstable, sensor_issues
+from processor_watchdog_final import _tg_settled, irradiance_unstable, iso_fault_active, sensor_issues
 
 NOW = datetime(2026, 12, 26, 10, 0)
 
@@ -17,8 +17,15 @@ def test_settle():
     assert not _tg_settled(alarm("SUB_OFFLINE_TX3", 1), NOW, {})           # the 46-second cabin "outage"
     assert not _tg_settled(alarm("TX3-04_LOW_AC", 6), NOW, {})
     assert _tg_settled(alarm("SUB_OFFLINE_TX3", 10), NOW, {})
-    assert _tg_settled(alarm("ISO_TX3-07", 0), NOW, {})                    # other alarms: unchanged
+    assert not _tg_settled(alarm("ISO_TX3-07", 0), NOW, {})                # damp mornings: 21 inverters around 50 kOhm
+    assert _tg_settled(alarm("TX1-01_HIGH_TEMP", 0), NOW, {})              # other alarms: unchanged
     assert _tg_settled({"id": "DC_TX2-12_MPPT_9", "trip_time": None}, NOW, {})
+
+
+def test_iso_hysteresis():
+    assert iso_fault_active(47, False) and not iso_fault_active(53, False)
+    assert iso_fault_active(53, True) and not iso_fault_active(61, True)   # 47 -> 53 -> 47 is one fault, not three messages
+    assert iso_fault_active(None, True) and not iso_fault_active(None, False)
 
 
 def test_retrip():
@@ -69,4 +76,5 @@ if __name__ == "__main__":
     test_sky()
     test_settle()
     test_retrip()
+    test_iso_hysteresis()
     print("OK")

@@ -172,6 +172,15 @@ _tg_cooldown: dict = {}
 _tg_recent: dict = {}
 TG_SETTLE_SEC = 600     # a device alarm must stay active this long before its first message
 TG_RETRIP_SEC = 3600    # cleared and tripped again: at most one message an hour per alarm
+ISO_TRIP_KOHM = 50.0    # insulation fault below this ...
+ISO_CLEAR_KOHM = 60.0   # ... and it clears only above this: on a damp morning half the plant wobbles around 50
+
+
+def iso_fault_active(value, was_active: bool) -> bool:
+    """Insulation fault with hysteresis. A missing reading keeps the state it had."""
+    if value is None:
+        return was_active
+    return value < (ISO_CLEAR_KOHM if was_active else ISO_TRIP_KOHM)
 
 
 SKY_WINDOW_MIN = 45      # irradiance looked at, back from its newest sample
@@ -259,7 +268,7 @@ def _tg_settled(alarm: dict, now_dt: datetime, recent: dict) -> bool:
     These alarms trip and clear within minutes when the newest data row is incomplete (one
     cabin's values arrive after the others); every new trip used to send a new message."""
     alarm_id = alarm.get("id", "")
-    if not (alarm_id.startswith(("SUB_OFFLINE_", "DC_", "PLANT_LINK_")) or alarm_id.endswith(("_COMMS_LOST", "_LOW_AC", "_LOW_PR"))):
+    if not (alarm_id.startswith(("SUB_OFFLINE_", "DC_", "PLANT_LINK_", "ISO_")) or alarm_id.endswith(("_COMMS_LOST", "_LOW_AC", "_LOW_PR"))):
         return True
     try:
         if (now_dt - datetime.fromisoformat(str(alarm.get("trip_time")))).total_seconds() < TG_SETTLE_SEC:
@@ -2309,7 +2318,7 @@ def _evaluate_alarms(date_str, settings, macro_health, inverter_health, plant_dr
         iso_status = h.get("iso")
         iso_val    = h.get("iso_v")
 
-        if iso_status == "red":
+        if iso_fault_active(iso_val, iso_alarm_id in prev_alarm_map):
             if iso_alarm_id in prev_alarm_map:
                 alarm = prev_alarm_map[iso_alarm_id]
             else:
@@ -2348,11 +2357,12 @@ def _evaluate_alarms(date_str, settings, macro_health, inverter_health, plant_dr
             if duration_str:
                 msg_suffix += f" ({duration_str})"
 
-            alarm["message"] = f"Resistenza isolamento critica: {iso_val} kΩ (Soglia: 50 kΩ){msg_suffix}"
+            if iso_val is not None:
+                alarm["message"] = f"Resistenza isolamento critica: {iso_val} kΩ (Soglia: 50 kΩ){msg_suffix}"
 
             if should_alert("iso_fault", "dashboard"):
                 current_active.append(alarm)
-            if should_alert("iso_fault", "telegram") and should_send_tg(alarm):
+            if iso_val is not None and should_alert("iso_fault", "telegram") and should_send_tg(alarm):
                 fire_tg(alarm, "GUASTO ISOLAMENTO", f"🔌 *GUASTO ISOLAMENTO* ({inv_label})\nValore: *{iso_val} kΩ*{msg_suffix}")
         else:
             if iso_alarm_id in prev_alarm_map:
@@ -2360,7 +2370,7 @@ def _evaluate_alarms(date_str, settings, macro_health, inverter_health, plant_dr
                 prev_alarm["recovery_time"] = timestamp
                 historical_trail.append(prev_alarm)
                 _tg_cooldown.pop(iso_alarm_id, None)
-                if should_alert("recovery", "telegram"):
+                if should_alert("recovery", "telegram") and prev_alarm.get("last_tg_sent"):   # only for a fault that was announced
                     add_tg_msg("RIPRISTINO", f"✅ GUASTO ISOLAMENTO ({inv_label}) ripristinato")
 
     # --- DC MPPT Faults Aggregation ---
