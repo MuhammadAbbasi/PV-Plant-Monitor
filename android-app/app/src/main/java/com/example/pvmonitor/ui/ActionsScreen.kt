@@ -20,6 +20,9 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -31,6 +34,8 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SegmentedButton
@@ -128,6 +133,7 @@ fun ActionsScreen(alerts: Loaded<AlertsResponse>, api: Api, plants: List<String>
     var contractPlant by rememberSaveable { mutableStateOf<String?>(null) }
     var picked by rememberSaveable { mutableStateOf(setOf<String>()) }   // contract tasks chosen for a visit
     var allTasks by rememberSaveable { mutableStateOf(false) }
+    var query by rememberSaveable { mutableStateOf<String?>(null) }      // none: the search field is closed
     var planTasks by remember { mutableStateOf(emptyList<ContractTask>()) }
     LaunchedEffect(alerts.value) { (api.actions() as? ApiResult.Ok)?.let { planned = it.value.actions } }
     // Reloaded with the planned work: closing work moves the due dates.
@@ -196,11 +202,25 @@ fun ActionsScreen(alerts: Loaded<AlertsResponse>, api: Api, plants: List<String>
                             FilterChip(selected = every, onClick = { picked = if (every) picked - contract.everyVisit.toSet() else picked + contract.everyVisit },
                                 label = { Text("Every visit · ${contract.everyVisit.size}") })
                         }
+                        IconButton(onClick = { query = if (query == null) "" else null }) {
+                            Icon(if (query == null) Icons.Filled.Search else Icons.Filled.Close, if (query == null) "Search the tasks" else "Close the search")
+                        }
+                    }
+                    query?.let { q ->
+                        OutlinedTextField(q, { query = it.take(60) }, Modifier.fillMaxWidth(), singleLine = true,
+                            placeholder = { Text("Search all ${contract.tasks.size} tasks") })
                     }
                 }
             }
-            if (!allTasks && contract.tasks.none { it.state in DUE }) item { EmptyState("Nothing is due in the next 14 days", good = true) }
-            contractItems(contract, picked, allTasks) { id -> if (me.can("plan")) picked = if (id in picked) picked - id else picked + id }
+            // A search looks through every task, due or not: its number, words, section, tool and company.
+            val words = query.orEmpty().trim().split(' ').filter { it.isNotEmpty() }
+            val found = if (words.isEmpty()) contract else contract.copy(tasks = contract.tasks.filter { t ->
+                val text = listOf(t.id, t.text, t.section, t.note, t.kind, t.tool, t.company).joinToString(" ")
+                words.all { text.contains(it, ignoreCase = true) }
+            })
+            if (words.isNotEmpty() && found.tasks.isEmpty()) item { EmptyState("No task matches", good = false) }
+            else if (words.isEmpty() && !allTasks && contract.tasks.none { it.state in DUE }) item { EmptyState("Nothing is due in the next 14 days", good = true) }
+            contractItems(found, picked, allTasks || words.isNotEmpty()) { id -> if (me.can("plan")) picked = if (id in picked) picked - id else picked + id }
             if (choosing) item(key = "contract-bar-room") { Spacer(Modifier.height(64.dp)) }
             return@ScreenList
         }
