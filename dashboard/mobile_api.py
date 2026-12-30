@@ -9,6 +9,7 @@ import json
 import logging
 import sqlite3
 import threading
+import re
 import uuid
 from collections import Counter
 from datetime import date as Date
@@ -31,13 +32,13 @@ POWER_LIMIT_FILE = ROOT / "db" / "power_limit.json"
 LIVE_FILE = ROOT / "db" / "plant_live.json"                 # the Logger4000's last reading of every inverter
 LIVE_LAST_FILE = ROOT / "db" / "plant_live_last.json"       # each inverter's newest reading that answered
 MAPPING_FILE = ROOT / "configuration" / "mppt_string_mapping.json"
-LIMIT_HISTORY_DB = ROOT / "db" / "power_limit_history.db"   # Logger4000 readings per inverter, about every 5 minutes
 STRING_HISTORY_DB = ROOT / "db" / "string_history.db"         # Logger4000 string currents, one row per inverter and 5 minutes
+LIMIT_HISTORY_DB = ROOT / "db" / "power_limit_history.db"   # Logger4000 readings per inverter, about every 5 minutes
 ISO_ALARM_KOHM = 50                                         # the watchdog's insulation alarm threshold
 MARKS_FILE = ROOT / "db" / "alert_marks.json"                # what people did with an alert: shared by every phone
 MARK_KEEP_DAYS = 14
 ACTIONS_FILE = ROOT / "db" / "planned_actions.json"          # work people planned themselves: shared by every phone
-ACTION_KEEP_DAYS = 30
+ACTION_KEEP_DAYS = 365         # finished work stays a year: it is the record of what was done
 PLANT1_BUSY = ROOT / ".extraction_busy"         # written by vcom_monitor.py while it extracts
 REFETCH_ETA_S = {"plant1": 120, "plant2": 30}
 HEATMAP_MARGIN_MIN = 90      # calculate_sunrise is up to 1 h late in March and late October (summer time)
@@ -963,7 +964,6 @@ async def get_strings(plant: Optional[str] = None, date: Optional[str] = None):
     return _reply(await asyncio.to_thread(_cached_day, "strings", _strings, plant, date))
 
 
-# ── /refetch (on-demand VCOM extraction) ─────────────────────────────────────
 def _string_history(pid: str, day: str, inverter: str) -> dict:
     """Every string of one inverter through the day. Plant 1 only: VCOM gives Plant 2 no string currents."""
     out = {"plant": pid, "date": day, "inverter": inverter}
@@ -1003,6 +1003,7 @@ async def get_string_history(plant: Optional[str] = None, inverter: Optional[str
     return _reply(await asyncio.to_thread(_cached, cache, ("string history", pid, day, inverter), _string_history, pid, day, inverter))
 
 
+# ── /refetch (on-demand VCOM extraction) ─────────────────────────────────────
 def _planned() -> list[dict]:
     try:
         actions = json.loads(ACTIONS_FILE.read_text(encoding="utf-8"))
@@ -1035,14 +1036,14 @@ def _change_planned(change) -> dict:
 
 
 def _add_planned(title: str, detail: str, plant: str, start: Optional[str], end: Optional[str], alert_id: Optional[str],
-                 trackers: Optional[list[int]] = None) -> dict:
+                 trackers: Optional[list[int]] = None, kinds: Optional[list[str]] = None, on: Optional[dict] = None) -> dict:
     alert = None
     if alert_id:                        # the alert's own words are copied: the entry outlives the alert
         active = _cached(LIVE_CACHE, ("alerts", plant), _all_alerts, [plant])["active"]
         alert = next(({k: a[k] for k in ("origin", "id", "inverter", "type", "trip_time", "message")}
                       for a in active if a["id"] == alert_id), None)
     entry = {"id": uuid.uuid4().hex[:12], "title": title, "detail": detail, "plant": plant, "start": start, "end": end,
-             "alert": alert, "trackers": trackers, "done_at": None}
+             "alert": alert, "trackers": trackers, "kinds": kinds or [], "on": on or {}, "done_at": None}
     return _change_planned(lambda actions, now: actions.append({**entry, "created_at": now}))
 
 
@@ -1073,7 +1074,8 @@ async def add_action(title: Optional[str] = None, detail: Optional[str] = None, 
         trackers = [tfrom or tto, tto or tfrom]
         if not 1 <= trackers[0] <= trackers[1] <= 9999:
             raise HTTPException(status_code=400, detail="Tracker numbers not understood")
-    return _reply(await asyncio.to_thread(_add_planned, title, (detail or "").strip()[:1000], _plant_id(plant), start, end, alert, trackers))
+    return _reply(await asyncio.to_thread(_add_planned, title, (detail or "").strip()[:1000], _plant_id(plant), start, end, alert, trackers,
+                                          kind_list, on))
 
 
 @router.post("/actions/mark")

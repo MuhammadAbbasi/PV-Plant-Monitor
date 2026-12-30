@@ -5,6 +5,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -21,6 +23,9 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDatePickerState
@@ -87,6 +92,7 @@ fun rememberMarker(api: Api, onDone: () -> Unit): Pair<(List<Alert>, String, Int
  * What needs someone: alerts to act on at once, the work people planned themselves (or alerts they kept as work),
  * alerts still to schedule, then what is finished. Alerts close on their own when the fault goes; planned work is closed by hand.
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ActionsScreen(alerts: Loaded<AlertsResponse>, api: Api, plants: List<String>, onRefresh: () -> Unit, onPlant: (String) -> Unit) {
     val (mark, failed) = rememberMarker(api, onRefresh)
@@ -94,7 +100,7 @@ fun ActionsScreen(alerts: Loaded<AlertsResponse>, api: Api, plants: List<String>
     var planned by remember { mutableStateOf<List<PlannedAction>?>(null) }
     var planFailed by remember { mutableStateOf(false) }
     var planFor by remember { mutableStateOf<List<Alert>?>(null) }   // empty: work of one's own
-    var showDone by rememberSaveable { mutableStateOf(false) }
+    var past by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(alerts.value) { (api.actions() as? ApiResult.Ok)?.let { planned = it.value.actions } }
     val markPlanned: (String, String) -> Unit = { id, action ->
         scope.launch {
@@ -117,6 +123,31 @@ fun ActionsScreen(alerts: Loaded<AlertsResponse>, api: Api, plants: List<String>
         val todo = sortAlerts(active.orEmpty().filter { it.cls == "now" || it.cls == "plan" })
         val (open, handled) = todo.partition { it.open }
         val (work, finished) = sortPlanned(planned.orEmpty()).partition { it.doneAt == null }
+        val done = finished.size + handled.size
+        // Past appears with the first finished entry: the record of what was done, newest first.
+        if (done > 0) item(key = "tabs") {
+            SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                listOf("Current", "Past · $done").forEachIndexed { i, label ->
+                    SegmentedButton(selected = past == (i == 1), onClick = { past = i == 1 }, shape = SegmentedButtonDefaults.itemShape(i, 2)) { Text(label) }
+                }
+            }
+        }
+        if (past && done > 0) {
+            for (w in finished.sortedByDescending { it.doneAt }) item(key = "w" + w.id) { PlannedRow(w, cleared = false) { markPlanned(w.id, it) } }
+            for (g in groupAlerts(handled)) item(key = identity(g.first()) + "handled") {
+                AlertRow(g, "Open plant", actions = {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        val h = g.first().handled
+                        TextButton(onClick = { mark(g, "reopen", null) }) { Text("Reopen") }
+                        Text(
+                            if (h?.action == "later") "Postponed until ${clock(h.until) ?: "later"}" else "Done ${clock(h?.at).orEmpty()}",
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }) { onPlant(g.first().plant) }
+            }
+            return@ScreenList
+        }
         fun inWork(group: List<Alert>) = work.any { w -> group.any { it.plant == w.plant && it.id == w.alert?.id } }
 
         fun alertSection(cls: String, title: String) {
@@ -136,7 +167,7 @@ fun ActionsScreen(alerts: Loaded<AlertsResponse>, api: Api, plants: List<String>
         }
         if (work.isEmpty()) item(key = "workhint") {
             Text(
-                "Work you plan yourself, like mowing or a manual tracker angle, and alerts you keep to deal with.",
+                "Work you plan yourself: mowing, cleaning, thermography, tests, repairs. And alerts you keep to deal with.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
@@ -147,27 +178,6 @@ fun ActionsScreen(alerts: Loaded<AlertsResponse>, api: Api, plants: List<String>
         if (active == null) item { NoValueYet(alerts.error) }
         else if (open.isEmpty()) item { EmptyState("No alert needs action", good = alerts.error == null) }
 
-        val done = finished.size + handled.size
-        if (done > 0) {
-            item(key = "done") {
-                TextButton(onClick = { showDone = !showDone }) { Text((if (showDone) "Hide" else "Show") + " finished · $done") }
-            }
-            if (showDone) {
-                for (w in finished) item(key = "w" + w.id) { PlannedRow(w, cleared = false) { markPlanned(w.id, it) } }
-                for (g in groupAlerts(handled)) item(key = identity(g.first()) + "handled") {
-                    AlertRow(g, "Open plant", actions = {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            val h = g.first().handled
-                            TextButton(onClick = { mark(g, "reopen", null) }) { Text("Reopen") }
-                            Text(
-                                if (h?.action == "later") "Postponed until ${clock(h.until) ?: "later"}" else "Done ${clock(h?.at).orEmpty()}",
-                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    }) { onPlant(g.first().plant) }
-                }
-            }
-        }
     }
 }
 
@@ -189,6 +199,10 @@ private fun MarkButtons(group: List<Alert>, mark: (List<Alert>, String, Int?) ->
     }
 }
 
+private val KINDS = listOf("Mowing", "Cleaning", "Thermography", "Test", "Inspection", "Repair")
+private val TARGETS = listOf("inverters" to "Inverters", "strings" to "Strings", "panels" to "Panels")
+private val TARGET_HINTS = mapOf("inverters" to "TX1-01, TX1-05", "strings" to "TX1-01 MPPT 3A", "panels" to "Area 1, rows 4 to 9")
+
 /** Title, when and what; tapped, the whole text and the alert it came from. */
 @Composable
 private fun PlannedRow(work: PlannedAction, cleared: Boolean, onMark: (String) -> Unit) {
@@ -199,6 +213,10 @@ private fun PlannedRow(work: PlannedAction, cleared: Boolean, onMark: (String) -
         Column(Modifier.padding(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 4.dp).animateContentSize()) {
             if (work.plant.isNotBlank()) Text(plantName(work.plant), style = MaterialTheme.typography.titleSmall)
             Text(work.title, fontWeight = FontWeight.SemiBold)
+            val kinds = work.kinds.joinToString(" · ")
+            if (kinds.isNotEmpty() && !kinds.equals(work.title.replace(", ", " · "), ignoreCase = true)) {
+                Text(kinds, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+            }
             if (work.doneAt != null) {
                 Text("Done ${clock(work.doneAt).orEmpty()}", style = small, color = quiet)
             } else {
@@ -211,6 +229,7 @@ private fun PlannedRow(work: PlannedAction, cleared: Boolean, onMark: (String) -
                 )
             }
             work.trackers?.takeIf { it.size == 2 }?.let { Text("Trackers ${it[0]}–${it[1]}", style = small, color = quiet) }
+            for ((key, label) in TARGETS) work.on[key]?.let { Text("$label: $it", style = small, color = quiet) }
             if (work.detail.isNotBlank()) {
                 Text(work.detail, Modifier.padding(top = 4.dp), maxLines = if (expanded) Int.MAX_VALUE else 2, overflow = TextOverflow.Ellipsis)
             }
@@ -228,7 +247,7 @@ private fun PlannedRow(work: PlannedAction, cleared: Boolean, onMark: (String) -
  * Plans work: of one's own when [about] is empty, else about those alerts, whose words the server keeps with the entry.
  * An alert planned for later is postponed until the work starts, so it comes back when it is due.
  */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun PlanDialog(api: Api, plants: List<String>, about: List<Alert>, onDismiss: () -> Unit, onSaved: (List<PlannedAction>) -> Unit) {
     val first = about.firstOrNull()
@@ -244,6 +263,9 @@ fun PlanDialog(api: Api, plants: List<String>, about: List<Alert>, onDismiss: ()
     var day by rememberSaveable { mutableStateOf<String?>(null) }   // ISO date; none: no time set
     var from by rememberSaveable { mutableStateOf("") }
     var to by rememberSaveable { mutableStateOf("") }
+    var kinds by rememberSaveable { mutableStateOf(listOf<String>()) }
+    var onWhat by rememberSaveable { mutableStateOf(listOf<String>()) }      // trackers, inverters, strings, panels
+    var targets by rememberSaveable { mutableStateOf(mapOf<String, String>()) }
     var firstTracker by rememberSaveable { mutableStateOf("") }
     var lastTracker by rememberSaveable { mutableStateOf("") }
     var picking by remember { mutableStateOf(false) }
@@ -256,13 +278,15 @@ fun PlanDialog(api: Api, plants: List<String>, about: List<Alert>, onDismiss: ()
         val t = parseTime(to)
         val t1 = firstTracker.trim().toIntOrNull()
         val t2 = lastTracker.trim().toIntOrNull() ?: t1
-        val trackers = if (t1 != null && t2 != null && plant == "plant1") t1..t2 else null
+        val tracked = plant == "plant1" && "trackers" in onWhat
+        val trackers = if (t1 != null && t2 != null && tracked) t1..t2 else null
+        val on = targets.filter { it.key in onWhat && it.value.isNotBlank() }.mapValues { it.value.trim() }
         error = when {
-            title.isBlank() -> "Say what is to be done"
+            title.isBlank() && kinds.isEmpty() -> "Pick the kind of work or write a title"
             (from.isNotBlank() && f == null) || (to.isNotBlank() && t == null) -> "Write times as 05:30 (24 hours)"
             t != null && f == null -> "Set the start time too"
             t != null && f != null && t < f -> "The end is before the start"
-            plant == "plant1" && (firstTracker.isNotBlank() || lastTracker.isNotBlank()) && (trackers == null || trackers.first < 1 || trackers.isEmpty()) ->
+            tracked && (trackers == null || trackers.first < 1 || trackers.isEmpty()) ->
                 "Write the trackers as numbers, first then last"
             trackers != null && f == null && day == null -> "Set when: the trackers are left alone only during the work"
             else -> null
@@ -273,7 +297,7 @@ fun PlanDialog(api: Api, plants: List<String>, about: List<Alert>, onDismiss: ()
         val end = t?.let { date?.atTime(it)?.toString() }
         saving = true
         scope.launch {
-            val result = api.addAction(title.trim(), detail.trim(), plant, start, end, first?.id, trackers)
+            val result = api.addAction(title.trim(), detail.trim(), plant, start, end, first?.id, trackers, kinds, on)
             if (result is ApiResult.Ok) {
                 val minutes = serverTime(start)?.let { Duration.between(plantNow(), it).toMinutes() } ?: 0
                 if (minutes > 0) for ((p, list) in about.groupBy { it.plant }) {
@@ -304,10 +328,13 @@ fun PlanDialog(api: Api, plants: List<String>, about: List<Alert>, onDismiss: ()
         title = { Text(if (about.isEmpty()) "Plan work" else "Add to actions") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                OutlinedTextField(title, { title = it.take(120) }, Modifier.fillMaxWidth(), label = { Text("What") }, singleLine = true)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    for (k in KINDS) FilterChip(selected = k in kinds, onClick = { kinds = if (k in kinds) kinds - k else kinds + k }, label = { Text(k) })
+                }
+                OutlinedTextField(title, { title = it.take(120) }, Modifier.fillMaxWidth(), singleLine = true,
+                    label = { Text(if (kinds.isEmpty()) "Title" else "Title (optional)") })
                 OutlinedTextField(
                     detail, { detail = it.take(1000) }, Modifier.fillMaxWidth(), label = { Text("Details") }, minLines = 2,
-                    placeholder = { Text("Trackers 32 to 69, manual target 90°") },
                 )
                 if (about.isEmpty() && plants.size > 1) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     for (p in plants) FilterChip(selected = plant == p, onClick = { plant = p }, label = { Text(plantName(p)) })
@@ -327,7 +354,14 @@ fun PlanDialog(api: Api, plants: List<String>, about: List<Alert>, onDismiss: ()
                     OutlinedTextField(to, { to = it.take(5) }, Modifier.weight(1f), label = { Text("To") },
                         placeholder = { Text("12:00") }, singleLine = true, keyboardOptions = numbers)
                 }
-                if (plant == "plant1") {
+                Text("On", style = MaterialTheme.typography.labelLarge)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val choices = (if (plant == "plant1") listOf("trackers" to "Trackers") else emptyList()) + TARGETS
+                    for ((key, label) in choices) {
+                        FilterChip(selected = key in onWhat, onClick = { onWhat = if (key in onWhat) onWhat - key else onWhat + key }, label = { Text(label) })
+                    }
+                }
+                if (plant == "plant1" && "trackers" in onWhat) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         val numbers = KeyboardOptions(keyboardType = KeyboardType.Number)
                         OutlinedTextField(firstTracker, { firstTracker = it.take(4) }, Modifier.weight(1f), label = { Text("Tracker from") },
@@ -337,6 +371,10 @@ fun PlanDialog(api: Api, plants: List<String>, about: List<Alert>, onDismiss: ()
                     }
                     Text("During the work these trackers are not reported as stopped.",
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                for ((key, label) in TARGETS) if (key in onWhat) {
+                    OutlinedTextField(targets[key].orEmpty(), { targets = targets + (key to it.take(200)) }, Modifier.fillMaxWidth(),
+                        label = { Text(label) }, placeholder = { Text(TARGET_HINTS.getValue(key)) }, singleLine = true)
                 }
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             }

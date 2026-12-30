@@ -201,6 +201,8 @@ def test_planned_actions():
         assert [a["title"] for a in kept] == ["Sfalcio, trackers 32-69", "Check inverter"] and kept[0]["end"] == "2026-12-30T12:00"
         assert kept[1]["alert"]["type"] == "INVERTER SCATTATO" and kept[0]["alert"] is None      # the alert's words are copied
         assert api._add_planned("Mow", "", "plant1", None, None, None, [32, 69])["actions"][2]["trackers"] == [32, 69]
+        last = api._add_planned("Cleaning", "", "plant1", None, None, None, None, ["Cleaning"], {"inverters": "TX1-01"})["actions"][-1]
+        assert last["kinds"] == ["Cleaning"] and last["on"] == {"inverters": "TX1-01"} and kept[0]["kinds"] == []
         done = lambda do: (lambda actions, now: [a.update(done_at=now if do else None) for a in actions if a["id"] == kept[0]["id"]])
         assert api._change_planned(done(True))["actions"][0]["done_at"] and api._planned()[1]["done_at"] is None
         assert api._when("2026-12-30T05:30:00") == "2026-12-30T05:30" and api._when("") is None
