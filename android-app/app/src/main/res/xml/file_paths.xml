@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Only the downloaded update, nothing else of the app. -->
+<!-- The downloaded update, and the photo the camera is taking for a task. Nothing else of the app. -->
 <paths>
     <cache-path name="update" path="update/" />
+    <cache-path name="photos" path="photos/" />
 </paths>

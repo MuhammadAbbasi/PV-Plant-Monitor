@@ -47,7 +47,9 @@ import com.example.pvmonitor.data.Alert
 import com.example.pvmonitor.data.AlertsResponse
 import com.example.pvmonitor.data.Api
 import com.example.pvmonitor.data.ApiResult
+import com.example.pvmonitor.data.Person
 import com.example.pvmonitor.data.PlannedAction
+import com.example.pvmonitor.data.PlannedActions
 import com.example.pvmonitor.logic.clock
 import com.example.pvmonitor.logic.groupAlerts
 import com.example.pvmonitor.logic.identity
@@ -102,9 +104,15 @@ fun ActionsScreen(alerts: Loaded<AlertsResponse>, api: Api, plants: List<String>
     var planFor by remember { mutableStateOf<List<Alert>?>(null) }   // empty: work of one's own
     var past by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(alerts.value) { (api.actions() as? ApiResult.Ok)?.let { planned = it.value.actions } }
-    val markPlanned: (String, String) -> Unit = { id, action ->
+    val me = Account.me
+    var people by remember { mutableStateOf(emptyList<Person>()) }      // who work can be given to
+    LaunchedEffect(me.can("plan")) {
+        if (me.can("plan")) (api.people() as? ApiResult.Ok)?.let { got -> people = got.value.users.filter { !it.disabled } }
+    }
+    // Every change to planned work answers with the new list.
+    val act: (suspend () -> ApiResult<PlannedActions>) -> Unit = { call ->
         scope.launch {
-            val result = api.markAction(id, action)
+            val result = call()
             planFailed = result !is ApiResult.Ok
             if (result is ApiResult.Ok) planned = result.value.actions
         }
@@ -133,12 +141,12 @@ fun ActionsScreen(alerts: Loaded<AlertsResponse>, api: Api, plants: List<String>
             }
         }
         if (past && done > 0) {
-            for (w in finished.sortedByDescending { it.doneAt }) item(key = "w" + w.id) { PlannedRow(w, cleared = false) { markPlanned(w.id, it) } }
+            for (w in finished.sortedByDescending { it.doneAt }) item(key = "w" + w.id) { PlannedRow(w, false, api, people, act) }
             for (g in groupAlerts(handled)) item(key = identity(g.first()) + "handled") {
                 AlertRow(g, "Open plant", actions = {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         val h = g.first().handled
-                        TextButton(onClick = { mark(g, "reopen", null) }) { Text("Reopen") }
+                        if (me.can("alerts")) TextButton(onClick = { mark(g, "reopen", null) }) { Text("Reopen") }
                         Text(
                             if (h?.action == "later") "Postponed until ${clock(h.until) ?: "later"}" else "Done ${clock(h?.at).orEmpty()}",
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -161,18 +169,20 @@ fun ActionsScreen(alerts: Loaded<AlertsResponse>, api: Api, plants: List<String>
         alertSection("now", "Act now")
         item(key = "work") {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Planned work" + if (work.isEmpty()) "" else " · ${work.size}", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-                TextButton(onClick = { planFor = emptyList() }) { Text("Add") }
+                Text((if (me.can("plan")) "Planned work" else "My tasks") + if (work.isEmpty()) "" else " · ${work.size}",
+                    Modifier.weight(1f).padding(vertical = 12.dp), style = MaterialTheme.typography.titleMedium)
+                if (me.can("plan")) TextButton(onClick = { planFor = emptyList() }) { Text("Add") }
             }
         }
         if (work.isEmpty()) item(key = "workhint") {
             Text(
-                "Work you plan yourself: mowing, cleaning, thermography, tests, repairs. And alerts you keep to deal with.",
+                if (me.can("plan")) "Work you plan yourself: mowing, cleaning, thermography, tests, repairs. And alerts you keep to deal with."
+                else "Work assigned to you appears here.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
         for (w in work) item(key = "w" + w.id) {
-            PlannedRow(w, cleared = w.alert != null && active != null && active.none { it.plant == w.plant && it.id == w.alert.id }) { markPlanned(w.id, it) }
+            PlannedRow(w, w.alert != null && active != null && active.none { it.plant == w.plant && it.id == w.alert.id }, api, people, act)
         }
         alertSection("plan", "To schedule")
         if (active == null) item { NoValueYet(alerts.error) }
@@ -185,8 +195,9 @@ fun ActionsScreen(alerts: Loaded<AlertsResponse>, api: Api, plants: List<String>
 private fun MarkButtons(group: List<Alert>, mark: (List<Alert>, String, Int?) -> Unit, inWork: Boolean, onPlan: () -> Unit) {
     var menu by remember { mutableStateOf(false) }
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        TextButton(onClick = { mark(group, "done", null) }) { Text("Done") }
-        Box {
+        val me = Account.me
+        if (me.can("alerts")) TextButton(onClick = { mark(group, "done", null) }) { Text("Done") }
+        if (me.can("alerts")) Box {
             TextButton(onClick = { menu = true }) { Text("Later") }
             DropdownMenu(menu, onDismissRequest = { menu = false }) {
                 for ((label, hours) in listOf("In 1 hour" to 1, "In 4 hours" to 4, "Tomorrow" to 24, "In 3 days" to 72)) {
@@ -195,7 +206,7 @@ private fun MarkButtons(group: List<Alert>, mark: (List<Alert>, String, Int?) ->
             }
         }
         if (inWork) Text("In planned work", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        else TextButton(onClick = onPlan) { Text("Plan") }
+        else if (me.can("plan")) TextButton(onClick = onPlan) { Text("Plan") }
     }
 }
 
@@ -203,9 +214,13 @@ private val KINDS = listOf("Mowing", "Cleaning", "Thermography", "Test", "Inspec
 private val TARGETS = listOf("inverters" to "Inverters", "strings" to "Strings", "panels" to "Panels")
 private val TARGET_HINTS = mapOf("inverters" to "TX1-01, TX1-05", "strings" to "TX1-01 MPPT 3A", "panels" to "Area 1, rows 4 to 9")
 
-/** Title, when and what; tapped, the whole text and the alert it came from. */
+/** Title, when, what and who; tapped, the whole text, the alert it came from and its comments and photos. */
 @Composable
-private fun PlannedRow(work: PlannedAction, cleared: Boolean, onMark: (String) -> Unit) {
+private fun PlannedRow(
+    work: PlannedAction, cleared: Boolean, api: Api, people: List<Person>, act: (suspend () -> ApiResult<PlannedActions>) -> Unit,
+) {
+    val canPlan = Account.me.can("plan")
+    var assigning by remember { mutableStateOf(false) }
     var expanded by rememberSaveable(work.id) { mutableStateOf(false) }
     val small = MaterialTheme.typography.bodySmall
     val quiet = MaterialTheme.colorScheme.onSurfaceVariant
@@ -218,7 +233,7 @@ private fun PlannedRow(work: PlannedAction, cleared: Boolean, onMark: (String) -
                 Text(kinds, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
             }
             if (work.doneAt != null) {
-                Text("Done ${clock(work.doneAt).orEmpty()}", style = small, color = quiet)
+                Text("Done ${clock(work.doneAt).orEmpty()}" + work.doneBy?.let { " by $it" }.orEmpty(), style = small, color = quiet)
             } else {
                 val state = plannedState(work.start, work.end)
                 Text(
@@ -235,9 +250,28 @@ private fun PlannedRow(work: PlannedAction, cleared: Boolean, onMark: (String) -
             }
             if (expanded) work.alert?.let { Text(plain(it.message), Modifier.padding(top = 4.dp), style = small, color = quiet) }
             if (cleared) Text("The alert has cleared", Modifier.padding(top = 4.dp), style = small, color = quiet)
+            val who = work.assigneeName ?: work.assignee
+            if (who != null || canPlan) Text(who?.let { "Assigned to $it" } ?: "Not assigned", Modifier.padding(top = 4.dp), style = small, color = quiet)
+            if (expanded) {
+                TaskThread(work, api, act)
+            } else if (work.comments.isNotEmpty()) {
+                val shots = work.comments.count { it.photo != null }
+                val words = work.comments.size - shots
+                Text(listOfNotNull("$words comments".takeIf { words > 0 }, "$shots photos".takeIf { shots > 0 }).joinToString(" · "), style = small, color = quiet)
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                TextButton(onClick = { onMark(if (work.doneAt == null) "done" else "reopen") }) { Text(if (work.doneAt == null) "Done" else "Reopen") }
-                if (expanded || work.doneAt != null) TextButton(onClick = { onMark("delete") }) { Text("Delete") }
+                TextButton(onClick = { act { api.markAction(work.id, if (work.doneAt == null) "done" else "reopen") } }) {
+                    Text(if (work.doneAt == null) "Done" else "Reopen")
+                }
+                if (canPlan && expanded) Box {
+                    TextButton(onClick = { assigning = true }) { Text("Assign") }
+                    DropdownMenu(assigning, onDismissRequest = { assigning = false }) {
+                        for (p in people) DropdownMenuItem(text = { Text(p.name) }, onClick = { assigning = false; act { api.assignAction(work.id, p.username) } })
+                        if (work.assignee != null) DropdownMenuItem(text = { Text("Nobody") }, onClick = { assigning = false; act { api.assignAction(work.id, null) } })
+                        if (people.isEmpty()) DropdownMenuItem(text = { Text("No accounts yet. An admin adds people in Status.") }, onClick = { assigning = false })
+                    }
+                }
+                if (canPlan && (expanded || work.doneAt != null)) TextButton(onClick = { act { api.markAction(work.id, "delete") } }) { Text("Delete") }
             }
         }
     }
@@ -272,6 +306,9 @@ fun PlanDialog(api: Api, plants: List<String>, about: List<Alert>, onDismiss: ()
     var error by remember { mutableStateOf<String?>(null) }
     var saving by remember { mutableStateOf(false) }
     val today = plantToday()
+    var people by remember { mutableStateOf(emptyList<Person>()) }
+    var assignee by rememberSaveable { mutableStateOf<String?>(null) }
+    LaunchedEffect(Unit) { (api.people() as? ApiResult.Ok)?.let { got -> people = got.value.users.filter { !it.disabled } } }
 
     fun save() {
         val f = parseTime(from)
@@ -297,7 +334,7 @@ fun PlanDialog(api: Api, plants: List<String>, about: List<Alert>, onDismiss: ()
         val end = t?.let { date?.atTime(it)?.toString() }
         saving = true
         scope.launch {
-            val result = api.addAction(title.trim(), detail.trim(), plant, start, end, first?.id, trackers, kinds, on)
+            val result = api.addAction(title.trim(), detail.trim(), plant, start, end, first?.id, trackers, kinds, on, assignee)
             if (result is ApiResult.Ok) {
                 val minutes = serverTime(start)?.let { Duration.between(plantNow(), it).toMinutes() } ?: 0
                 if (minutes > 0) for ((p, list) in about.groupBy { it.plant }) {
@@ -375,6 +412,13 @@ fun PlanDialog(api: Api, plants: List<String>, about: List<Alert>, onDismiss: ()
                 for ((key, label) in TARGETS) if (key in onWhat) {
                     OutlinedTextField(targets[key].orEmpty(), { targets = targets + (key to it.take(200)) }, Modifier.fillMaxWidth(),
                         label = { Text(label) }, placeholder = { Text(TARGET_HINTS.getValue(key)) }, singleLine = true)
+                }
+                if (people.isNotEmpty()) {
+                    Text("Assign to", style = MaterialTheme.typography.labelLarge)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        for (p in people) FilterChip(selected = assignee == p.username,
+                            onClick = { assignee = if (assignee == p.username) null else p.username }, label = { Text(p.name) })
+                    }
                 }
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             }
