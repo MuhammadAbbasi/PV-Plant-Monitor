@@ -3,7 +3,6 @@ package com.example.pvmonitor.ui
 import com.example.pvmonitor.logic.offTarget
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.geometry.Size
-import androidx.compose.material.icons.filled.Settings
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -51,7 +50,9 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
@@ -127,12 +128,22 @@ internal fun modeTint(mode: String?): Color {
     }
 }
 
+/** A mode is a plain dot in its colour, as on the tracker lights: it is a setting, not a finding. */
+private val Dot: ImageVector = ImageVector.Builder("Dot", 24.dp, 24.dp, 24f, 24f).apply {
+    path(fill = SolidColor(Color.Black)) {
+        moveTo(12f, 5f)
+        arcToRelative(7f, 7f, 0f, true, true, 0f, 14f)
+        arcToRelative(7f, 7f, 0f, true, true, 0f, -14f)
+        close()
+    }
+}.build()
+
 /** Red only for a confirmed stop or the tracker's own alarm; yellow while the next reading has to confirm. */
 @Composable
 private fun look(state: TrackerState, mode: String? = null) = when (state) {
     TrackerState.STOPPED, TrackerState.ALARM -> Icons.Filled.Warning to criticalTint
     TrackerState.SUSPECTED -> Icons.Filled.Info to warningTint
-    TrackerState.MODE -> Icons.Filled.Settings to modeTint(mode)
+    TrackerState.MODE -> Dot to modeTint(mode)
     TrackerState.PLANNED -> Icons.Filled.DateRange to SourceBlue
     TrackerState.OFFLINE -> Icons.Filled.Clear to neutralTint
     TrackerState.TRACKING -> Icons.Filled.CheckCircle to okTint
@@ -200,7 +211,7 @@ internal fun TrackersTab(api: Api) {
                 val planned = fleet.all.count { it.state == TrackerState.PLANNED }
                 if (modes.isNotEmpty() || planned > 0) FlowRow(Modifier.alpha(dim), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                     if (planned > 0) IconLabel(Icons.Filled.DateRange, SourceBlue, "$planned in planned work")
-                    for ((name, rows) in modes.toSortedMap()) IconLabel(Icons.Filled.Settings, modeTint(rows.first().tracker.mode), "${rows.size} $name")
+                    for ((name, rows) in modes.toSortedMap()) IconLabel(Dot, modeTint(rows.first().tracker.mode), "${rows.size} $name")
                 }
                 val heartbeat = secondsAgo(link.value?.lastHeartbeat.text)
                 // Not a second "old" line under the first one, when the whole link is silent.
