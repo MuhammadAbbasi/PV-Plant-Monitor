@@ -2611,6 +2611,7 @@ def analyze_site(date_str: str) -> None:
                                  can_recover=push.recovery_window(ora_now, daylight_start, theory_sunset),
                                  req_passes=settings.get("thresholds", {}).get("ac_crit_passes", 2))
                 push.announce_release()
+                push.announce_planned()
         except Exception as e:
             logger.warning(f"[PUSH] skipped: {e}")
 

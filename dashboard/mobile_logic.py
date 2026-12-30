@@ -8,7 +8,7 @@ import re
 import threading
 import time
 from concurrent.futures import Future
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 MASK = "***"
@@ -495,3 +495,47 @@ def string_verdicts(amps: list, reserve: list[bool], running: bool) -> list[dict
 
 # Shared instance: app.py is loaded twice (__main__ and dashboard.app), this module only once.
 login_limiter = LoginLimiter()
+
+
+def _planned_span(action: dict) -> tuple[datetime, datetime] | None:
+    """Start and end of planned work; without an end it lasts to the end of its day. None without a usable start."""
+    try:
+        start = datetime.fromisoformat(action["start"])
+        end = datetime.fromisoformat(action["end"]) if action.get("end") else datetime.combine(start.date(), datetime.max.time())
+        return start, end
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def planned_trackers(actions: list[dict], now: datetime | None = None) -> dict[int, str]:
+    """Tracker number -> title of the open planned work it is under right now. Such a tracker is where someone
+    put it: it is not reported as stopped. Work with no start silences nothing."""
+    now = now or datetime.now()
+    under: dict[int, str] = {}
+    for a in actions:
+        span, numbers = _planned_span(a), a.get("trackers")
+        if a.get("done_at") or not span or not numbers or not span[0] <= now <= span[1]:
+            continue
+        try:
+            for n in range(int(numbers[0]), int(numbers[1]) + 1):
+                under.setdefault(n, str(a.get("title") or ""))
+        except (TypeError, ValueError, IndexError):
+            continue
+    return under
+
+
+REMIND_BEFORE_S = 1800      # the phones are told half an hour before planned work starts
+REMIND_LATE_S = 7200        # ... and not at all once it started this long ago (the server was off)
+
+
+def planned_due(actions: list[dict], told: set[str], now: datetime | None = None) -> list[dict]:
+    """Open planned work about to start that the phones were not told about yet."""
+    now = now or datetime.now()
+    due = []
+    for a in actions:
+        span = _planned_span(a)
+        if a.get("done_at") or not span or a.get("id") in told:
+            continue
+        if -REMIND_LATE_S <= (span[0] - now).total_seconds() <= REMIND_BEFORE_S:
+            due.append(a)
+    return due

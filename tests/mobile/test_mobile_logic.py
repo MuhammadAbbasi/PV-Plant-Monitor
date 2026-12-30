@@ -336,6 +336,22 @@ def test_logger_source():
     assert logger_source(filled, None, 3) == logger_source(filled, 601, 0) == ("none", None)
 
 
+def test_planned_trackers_and_reminders():
+    from mobile_logic import planned_due, planned_trackers
+    at = datetime.fromisoformat
+    mow = {"id": "a", "title": "Sfalcio", "start": "2026-12-30T05:30", "end": "2026-12-30T12:00", "trackers": [32, 69], "done_at": None}
+    day = {"id": "b", "title": "Wash", "start": "2026-12-30T08:00", "end": None, "trackers": [69, 70], "done_at": None}
+    loose = {"id": "c", "title": "No time", "start": None, "end": None, "trackers": [1, 2], "done_at": None}
+    during = planned_trackers([mow, day, loose], at("2026-12-30T09:00"))
+    assert sorted(during) == list(range(32, 71)) and during[69] == "Sfalcio" and during[70] == "Wash"
+    assert planned_trackers([mow, loose], at("2026-12-30T05:29")) == {} == planned_trackers([mow], at("2026-12-30T12:01"))
+    assert list(planned_trackers([day], at("2026-12-30T23:30"))) == [69, 70]         # no end: to the end of its day
+    assert planned_trackers([{**mow, "done_at": "x"}, {**mow, "trackers": ["x", 2]}], at("2026-12-30T09:00")) == {}
+    due = lambda now, told=(): [a["id"] for a in planned_due([mow, day, loose], set(told), at(now))]
+    assert due("2026-12-30T04:59") == [] and due("2026-12-30T05:00") == ["a"] and due("2026-12-30T07:31") == ["b"]
+    assert due("2026-12-30T07:30") == ["a", "b"] and due("2026-12-30T07:30", ["a"]) == ["b"]
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):

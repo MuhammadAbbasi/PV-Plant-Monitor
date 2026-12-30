@@ -355,6 +355,32 @@ def announce_release() -> None:
         logger.warning("[PUSH] release announce failed: %s", type(e).__name__)
 
 
+def announce_planned() -> None:
+    """One push per planned work, from half an hour before it starts. Never raises; a failed send is tried again."""
+    try:
+        import json
+        from datetime import datetime
+        from dashboard.mobile_logic import planned_due
+        try:
+            actions = json.loads((ROOT / "db" / "planned_actions.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return
+        with closing(_db()) as con:
+            told = {row[0] for row in con.execute("SELECT alert_id FROM announced WHERE kind = 'planned'")}
+        for a in planned_due([a for a in actions if isinstance(a, dict)], told):
+            plant = str(a.get("plant") or "")
+            numbers = a.get("trackers")
+            body = ". ".join(filter(None, [str(a.get("title") or ""), f"Trackers {numbers[0]}–{numbers[1]}" if numbers else "",
+                                           str(a.get("detail") or "")]))
+            starts = datetime.fromisoformat(a["start"]).strftime("%H:%M")
+            data = _message("planned", plant, "planned", "planned-" + a["id"], f"{PLANTS.get(plant, plant)} · Planned work at {starts}", body)
+            if _deliver(data):
+                _announce(plant, "planned", [a["id"]], time.time())
+                logger.info("[PUSH] planned work %s announced", a["id"])
+    except Exception as e:
+        logger.warning("[PUSH] planned work announce failed: %s", type(e).__name__)
+
+
 def relay_power_limit(alert: dict, wait: bool = False) -> Future | None:
     """Queue one power-limit alert. Never raises; sends in the background so Telegram is not delayed."""
     try:
