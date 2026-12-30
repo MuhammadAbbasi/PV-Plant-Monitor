@@ -106,6 +106,8 @@ data class PlannedAction(
     val comments: List<Comment> = emptyList(),
     /** Ids of the contract tasks this work covers. */
     val tasks: List<String> = emptyList(),
+    /** The equipment taken along. */
+    val tools: List<String> = emptyList(),
     /** The contract's class of a fault (critical, high, medium, low) and by when someone must be on site, plant time. */
     val priority: String? = null,
     @SerialName("site_by") val siteBy: String? = null,
@@ -140,6 +142,20 @@ data class Person(
 
 @Serializable
 data class People(val users: List<Person> = emptyList())
+
+/** Safety rules and protective equipment for the kinds of work and plant parts in [applies]; for every work when that is empty. */
+@Serializable
+data class SafetyTopic(
+    val key: String = "", val title: String = "", @SerialName("for") val applies: List<String> = emptyList(),
+    val rules: List<String> = emptyList(), val dpi: List<String> = emptyList(),
+)
+
+/** What an admin sets up for planned work: who signs the documents, the equipment to choose from, the safety topics. */
+@Serializable
+data class WorkSetup(
+    val author: String = "", val equipment: List<String> = emptyList(), val emergency: List<String> = emptyList(),
+    val safety: List<SafetyTopic>,      // no default: it is always sent, also when empty
+)
 
 @Serializable
 data class PlannedAlert(val id: String = "", val inverter: String? = null, val type: String = "", val message: String = "")

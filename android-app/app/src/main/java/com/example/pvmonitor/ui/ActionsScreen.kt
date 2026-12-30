@@ -74,6 +74,7 @@ import com.example.pvmonitor.data.ContractTask
 import com.example.pvmonitor.data.Person
 import com.example.pvmonitor.data.PlannedAction
 import com.example.pvmonitor.data.PlannedActions
+import com.example.pvmonitor.data.WorkSetup
 import com.example.pvmonitor.logic.clock
 import com.example.pvmonitor.logic.groupAlerts
 import com.example.pvmonitor.logic.identity
@@ -313,9 +314,9 @@ private fun MarkButtons(group: List<Alert>, mark: (List<Alert>, String, Int?) ->
 
 // Allegato 2.1.33, Tabella 2: hours until someone must be on site.
 private val PRIORITIES = listOf("critical" to "Critical · 2 h", "high" to "High · 4 h", "medium" to "Medium · 8 h", "low" to "Low · 24 h")
-private val KINDS = listOf("Inspection", "Cleaning", "Thermography", "Efficiency check", "Test", "Mowing", "Repair", "Replacement", "Monitoring", "Report")
+internal val KINDS = listOf("Inspection", "Cleaning", "Thermography", "Efficiency check", "Test", "Mowing", "Repair", "Replacement", "Monitoring", "Report")
 // The plant parts work can be on, after the sections of the contract's task table.
-private val PARTS = listOf(
+internal val PARTS = listOf(
     "panels" to "Panels", "strings" to "Strings", "structures" to "Structures", "string_boxes" to "String boxes", "inverters" to "Inverters",
     "lv_panels" to "LV panels", "transformers" to "Transformers", "mv_panels" to "MV switchgear", "cabins" to "Cabins", "cables" to "Cables",
     "meteo" to "Weather station", "meters" to "Meters", "cctv" to "CCTV and security", "grounds" to "Roads, fence, vegetation",
@@ -376,6 +377,9 @@ private fun PlannedRow(
                 Text(work.on.entries.joinToString(" · ") { (key, which) -> partName(key) + if (which.isBlank()) "" else ": $which" },
                     style = small, color = quiet, maxLines = if (expanded) Int.MAX_VALUE else 2, overflow = TextOverflow.Ellipsis)
             }
+            if (work.tools.isNotEmpty()) {
+                Text("Equipment: " + work.tools.joinToString(", "), style = small, color = quiet, maxLines = if (expanded) Int.MAX_VALUE else 1, overflow = TextOverflow.Ellipsis)
+            }
             if (work.detail.isNotBlank()) {
                 Text(work.detail, Modifier.padding(top = 4.dp), maxLines = if (expanded) Int.MAX_VALUE else 2, overflow = TextOverflow.Ellipsis)
             }
@@ -384,7 +388,7 @@ private fun PlannedRow(
             val who = work.assigneeName ?: work.assignee
             if (who != null || canPlan) Text(who?.let { "Assigned to $it" } ?: "Not assigned", Modifier.padding(top = 4.dp), style = small, color = quiet)
             if (expanded) work.report?.let { ReportLines(it) }
-            if (reportState == "failed") Text("The report could not be downloaded", style = small, color = MaterialTheme.colorScheme.error)
+            if (reportState == "failed") Text("The document could not be downloaded", style = small, color = MaterialTheme.colorScheme.error)
             if (expanded) {
                 TaskThread(work, api, act)
             } else if (work.comments.isNotEmpty()) {
@@ -400,6 +404,11 @@ private fun PlannedRow(
                     reportState = "loading"
                     scope.launch { reportState = if (openReport(context, api, work)) "" else "failed" }
                 }) { Text(if (reportState == "loading") "Preparing" else "Report") }
+                // Rules, protective equipment, tools and the checklist of this work, to send to who does it.
+                if (work.doneAt == null) TextButton(enabled = reportState != "loading", onClick = {
+                    reportState = "loading"
+                    scope.launch { reportState = if (openSafety(context, api, work)) "" else "failed" }
+                }) { Text(if (reportState == "loading") "Preparing" else "Safety sheet") }
                 if (canPlan && expanded) Box {
                     TextButton(onClick = { assigning = true }) { Text("Assign") }
                     DropdownMenu(assigning, onDismissRequest = { assigning = false }) {
@@ -425,14 +434,14 @@ private fun PickField(label: String, value: String, modifier: Modifier = Modifie
 
 /** A drop-down that takes several of [choices]; [other], when given, is the tick of a last entry for one's own words. */
 @Composable
-private fun MultiPick(
+internal fun MultiPick(
     label: String, choices: List<Pair<String, String>>, chosen: List<String>, onChange: (List<String>) -> Unit,
-    other: Boolean? = null, onOther: () -> Unit = {},
+    other: Boolean? = null, empty: String = "Choose", onOther: () -> Unit = {},
 ) {
     var open by remember { mutableStateOf(false) }
     Box {
         val names = chosen.map { key -> choices.firstOrNull { it.first == key }?.second ?: key } + listOfNotNull("Other".takeIf { other == true })
-        PickField(label, names.joinToString(", ").ifEmpty { "Choose" }) { open = true }
+        PickField(label, names.joinToString(", ").ifEmpty { empty }) { open = true }
         DropdownMenu(open, onDismissRequest = { open = false }) {
             for ((key, name) in choices) DropdownMenuItem(
                 text = { Text(name) }, leadingIcon = { Checkbox(key in chosen, onCheckedChange = null) },
@@ -498,7 +507,13 @@ fun PlanDialog(
     val today = plantToday()
     var people by remember { mutableStateOf(emptyList<Person>()) }
     var assignee by rememberSaveable { mutableStateOf<String?>(null) }
-    LaunchedEffect(Unit) { (api.people() as? ApiResult.Ok)?.let { got -> people = got.value.users.filter { !it.disabled } } }
+    var assigning by remember { mutableStateOf(false) }
+    var setup by remember { mutableStateOf<WorkSetup?>(null) }      // the equipment an admin listed
+    var tools by rememberSaveable { mutableStateOf(listOf<String>()) }
+    LaunchedEffect(Unit) {
+        (api.people() as? ApiResult.Ok)?.let { got -> people = got.value.users.filter { !it.disabled } }
+        (api.setup() as? ApiResult.Ok)?.let { setup = it.value }
+    }
 
     fun save() {
         val f = parseTime(from)
@@ -524,7 +539,7 @@ fun PlanDialog(
         val end = t?.let { date?.atTime(it)?.toString() }
         saving = true
         scope.launch {
-            val result = api.addAction(title.trim(), detail.trim(), plant, start, end, first?.id, trackers, allKinds, on, assignee, tasks.map { it.id }, priority)
+            val result = api.addAction(title.trim(), detail.trim(), plant, start, end, first?.id, trackers, allKinds, on, assignee, tasks.map { it.id }, priority, tools)
             if (result is ApiResult.Ok) {
                 val minutes = serverTime(start)?.let { Duration.between(plantNow(), it).toMinutes() } ?: 0
                 if (minutes > 0) for ((p, list) in about.groupBy { it.plant }) {
@@ -573,7 +588,7 @@ fun PlanDialog(
                 error?.let { Text(it, Modifier.padding(start = 16.dp, top = 8.dp, end = 16.dp), color = MaterialTheme.colorScheme.error) }
                 Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Heading("What")
-                    MultiPick("Kind of work", KINDS.map { it to it }, kinds, { kinds = it }, other) { other = !other }
+                    MultiPick("Kind of work", KINDS.map { it to it }, kinds, { kinds = it }, other, onOther = { other = !other })
                     if (other) OutlinedTextField(custom, { custom = it.take(30) }, Modifier.fillMaxWidth(), singleLine = true, label = { Text("Other kind of work") })
                     OutlinedTextField(title, { title = it.take(120) }, Modifier.fillMaxWidth(), singleLine = true,
                         label = { Text(if (kinds.isEmpty() && !other) "Title" else "Title (optional)") })
@@ -614,6 +629,9 @@ fun PlanDialog(
                         OutlinedTextField(targets[key].orEmpty(), { targets = targets + (key to it.take(200)) }, Modifier.fillMaxWidth(),
                             label = { Text("${partName(key)}: which (optional)") }, placeholder = PART_HINTS[key]?.let { { Text(it) } }, singleLine = true)
                     }
+                    setup?.equipment?.takeIf { it.isNotEmpty() }?.let { equipment ->
+                        MultiPick("Equipment", (equipment + tools).distinct().map { it to it }, tools, { tools = it }, empty = "None")
+                    }
                     Heading("When")
                     PickField("Date", day?.let { LocalDate.parse(it).format(DateTimeFormatter.ofPattern("EEE d MMM yyyy", Locale.US)) } ?: "No date") { picking = true }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -625,13 +643,15 @@ fun PlanDialog(
                         PickField("From", from.ifEmpty { "No time" }, Modifier.weight(1f)) { timeFor = "from" }
                         PickField("To", to.ifEmpty { "No time" }, Modifier.weight(1f)) { timeFor = "to" }
                     }
-                    if (people.isNotEmpty()) {
-                        Heading("Who")
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            for (p in people) FilterChip(selected = assignee == p.username,
-                                onClick = { assignee = if (assignee == p.username) null else p.username }, label = { Text(p.name) })
+                    Heading("Who")
+                    Box {
+                        PickField("Assign to", people.firstOrNull { it.username == assignee }?.name ?: "Nobody yet") { assigning = true }
+                        DropdownMenu(assigning, onDismissRequest = { assigning = false }) {
+                            for (p in people) DropdownMenuItem(text = { Text(p.name) }, onClick = { assignee = p.username; assigning = false })
+                            DropdownMenuItem(text = { Text("Nobody yet") }, onClick = { assignee = null; assigning = false })
                         }
                     }
+                    if (people.isEmpty()) Text("No accounts yet. An admin adds people in Status.", style = small, color = quiet)
                 }
             }
         }

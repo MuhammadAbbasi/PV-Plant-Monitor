@@ -228,9 +228,15 @@ internal fun ReportLines(report: WorkReport) {
 }
 
 /** Downloads the Word report and offers it to the apps that can open or send it. False when it could not be had. */
-internal suspend fun openReport(context: Context, api: Api, work: PlannedAction): Boolean {
-    val data = api.report(work.id) ?: return false
-    val name = "${work.doneAt.orEmpty().take(10)} ${plantName(work.plant)} report.docx".trim()
+internal suspend fun openReport(context: Context, api: Api, work: PlannedAction): Boolean =
+    openDoc(context, api.report(work.id), "${work.doneAt.orEmpty().take(10)} ${plantName(work.plant)} report.docx".trim(), "Report")
+
+/** The safety sheet of work still to do, to read or to send to who does it. */
+internal suspend fun openSafety(context: Context, api: Api, work: PlannedAction): Boolean =
+    openDoc(context, api.safety(work.id), "${(work.start ?: work.createdAt).orEmpty().take(10)} ${plantName(work.plant)} safety sheet.docx".trim(), "Safety sheet")
+
+private suspend fun openDoc(context: Context, data: ByteArray?, name: String, title: String): Boolean {
+    data ?: return false
     val file = withContext(Dispatchers.IO) {
         File(context.cacheDir, "reports").apply { mkdirs(); listFiles()?.forEach { it.delete() } }.resolve(name).also { it.writeBytes(data) }
     }
@@ -239,6 +245,6 @@ internal suspend fun openReport(context: Context, api: Api, work: PlannedAction)
     val send = Intent(Intent.ACTION_SEND).setType(mime).putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     send.clipData = ClipData.newRawUri(name, uri)
     val view = Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-    context.startActivity(Intent.createChooser(send, "Report").putExtra(Intent.EXTRA_INITIAL_INTENTS, arrayOf(view)))
+    context.startActivity(Intent.createChooser(send, title).putExtra(Intent.EXTRA_INITIAL_INTENTS, arrayOf(view)))
     return true
 }

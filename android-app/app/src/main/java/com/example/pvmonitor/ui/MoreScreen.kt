@@ -138,6 +138,7 @@ fun MoreScreen(
         }
         if (Updater.release != null) item { UpdateCard(api) }
         if (Account.me.admin) item { PeopleCard(api) }
+        if (Account.me.admin) item { SetupCard(api) }
         item {
             OutlinedButton(
                 onClick = {

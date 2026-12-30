@@ -141,13 +141,14 @@ class Api(private val session: Session) {
     suspend fun addAction(
         title: String, detail: String, plant: String, start: String?, end: String?, alertId: String?, trackers: IntRange? = null,
         kinds: List<String> = emptyList(), on: Map<String, String> = emptyMap(), assignee: String? = null,
-        tasks: List<String> = emptyList(), priority: String? = null,
+        tasks: List<String> = emptyList(), priority: String? = null, tools: List<String> = emptyList(),
     ): ApiResult<PlannedActions> =
         call("api/mobile/actions", PlannedActions.serializer(), "assignee" to assignee, "title" to title, "detail" to detail, "plant" to plant,
             "start" to start, "end" to end, "alert" to alertId,
             "tfrom" to trackers?.first?.toString(), "tto" to trackers?.last?.toString(),
             "kinds" to kinds.joinToString(",").ifEmpty { null },
             "parts" to on.takeIf { it.isNotEmpty() }?.let { JsonObject(it.mapValues { (_, v) -> kotlinx.serialization.json.JsonPrimitive(v) }).toString() },
+            "tools" to tools.takeIf { it.isNotEmpty() }?.let { list -> kotlinx.serialization.json.JsonArray(list.map { kotlinx.serialization.json.JsonPrimitive(it) }).toString() },
             "tasks" to tasks.joinToString(",").ifEmpty { null }, "priority" to priority,
             method = "POST", body = OnceOnly, http = freshClient)
 
@@ -160,6 +161,16 @@ class Api(private val session: Session) {
 
     /** The Word report of finished work, or null when it cannot be had now. */
     suspend fun report(id: String): ByteArray? = bytes("actions/report", "id" to id)
+
+    /** The safety sheet of planned work as a Word file: rules, protective equipment, tools and the checklist of its tasks. */
+    suspend fun safety(id: String): ByteArray? = bytes("actions/safety", "id" to id)
+
+    suspend fun setup(): ApiResult<WorkSetup> = call("api/mobile/setup", WorkSetup.serializer())
+
+    /** Admins: replaces the whole setup. */
+    suspend fun saveSetup(setup: WorkSetup): ApiResult<WorkSetup> =
+        call("api/mobile/setup", WorkSetup.serializer(), method = "POST", http = freshClient,
+            body = json.encodeToString(WorkSetup.serializer(), setup).toRequestBody("application/json".toMediaType()))
 
     /** [action]: done, reopen or delete. */
     suspend fun markAction(id: String, action: String): ApiResult<PlannedActions> =
