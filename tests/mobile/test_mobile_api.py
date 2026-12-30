@@ -44,7 +44,7 @@ class Frame(dict):
 
 
 module("fastapi", APIRouter=Router, Depends=lambda f: f, HTTPException=HTTPException, Request=object)
-module("fastapi.responses", FileResponse=lambda path, **kw: Path(path).read_bytes(), JSONResponse=lambda body, headers=None: json.loads(json.dumps(body, allow_nan=False)))
+module("fastapi.responses", FileResponse=lambda path, **kw: Path(path).read_bytes(), Response=lambda data, **kw: data, JSONResponse=lambda body, headers=None: json.loads(json.dumps(body, allow_nan=False)))
 DB = module("db.db_manager")
 FILL = module("db.logger_fill", FILL_TAG="Logger4000")
 module("db", db_manager=DB, logger_fill=FILL)
@@ -273,6 +273,64 @@ def test_people_and_their_work():
         assert users.check("anna", "12345678") is None and refused(api.assign_action(boss, one["id"], "anna"), 400)
         run(api.mark_action(boss, one["id"], "delete"))
         assert not (api.PHOTO_DIR / one["id"]).exists() and len(api._planned()) == 1
+
+
+def test_contract_work_and_its_closing_report():
+    import zipfile, io
+    from datetime import date
+    from dashboard import contract, users
+
+    class Req:
+        headers = {}
+        def __init__(self, body=None): self._body = body
+        async def json(self): return self._body
+    run = lambda call: asyncio.run(call)
+    def refused(call, code):
+        try:
+            run(call)
+        except api.HTTPException as e:
+            return e.status_code == code
+        return False
+
+    # due dates: 90 days after the last time it was logged as done
+    assert contract.state(90, "2026-07-08", date(2026, 12, 30)) == ("2026-10-06", -85, "late")
+    assert contract.state(30, "2026-12-29", date(2026, 12, 30))[2] == "ok" and contract.state(30, "2026-12-10", date(2026, 12, 30))[2] == "soon"
+    assert contract.state(1, "2026-12-29", date(2026, 12, 30))[2] == "daily" and contract.state(None, None, date(2026, 12, 30))[2] == "none"
+    assert contract.state(180, None, date(2026, 12, 30))[2] == "never"
+
+    with tempfile.TemporaryDirectory() as tmp:
+        setup(plant1())
+        (Path(tmp) / "db").mkdir()
+        api.ACTIONS_FILE, api.PHOTO_DIR, users.DB, contract.ROOT = Path(tmp) / "actions.json", Path(tmp) / "photos", Path(tmp) / "users.db", Path(tmp)
+        api._tell = lambda *a, **k: None
+        contract.path("plant1").write_text(json.dumps({"every_visit": ["TSK-01"], "tasks": [
+            {"id": "TSK-01", "text": "Ispezione visiva", "freq": "Q", "days": 90, "company": "PHOTON", "tool": "DRONE"},
+            {"id": "TSK-02", "text": "Pulizia", "freq": "S", "days": 180, "company": "GET", "tool": ""}],
+            "log": [{"date": "2020-01-01", "task": "TSK-01", "status": "Completato"}]}), encoding="utf-8")
+        assert [t["state"] for t in run(api.get_contract("plant1"))["tasks"]] == ["late", "never"]
+        assert run(api.get_contract("plant2"))["tasks"] == []                                      # no contract file
+        assert refused(api.add_action(ADMIN, title="x", plant="plant1", priority="urgent"), 400)
+        work = run(api.add_action(ADMIN, title="Visit", plant="plant1", tasks="TSK-01,TSK-99,TSK-02,TSK-01", priority="high"))["actions"][0]
+        assert work["tasks"] == ["TSK-01", "TSK-02"] and work["site_by"] > work["remote_by"]
+        assert refused(api.close_action(Req({"down_from": "2026-12-30T10:00"}), work["id"]), 400)
+        assert refused(api.close_action(Req({"cost": "a lot"}), work["id"]), 400)
+        body = {"found": "Tutto regolare", "type": "ordinary", "origin": "nonsense", "down_from": "2026-12-30T10:00", "down_to": "2026-12-30T11:30",
+                "cost": "120.5", "cost_extra": True, "tasks": [{"id": "TSK-02", "status": "In attesa", "note": "manca acqua"}]}
+        done = run(api.close_action(Req(body), work["id"]))["actions"][0]
+        assert done["done_at"] and done["report"]["origin"] == "" and done["report"]["cost"] == 120.5
+        assert [t["status"] for t in done["report"]["tasks"]] == ["Completato", "In attesa"]
+        states = {t["id"]: t["state"] for t in run(api.get_contract("plant1"))["tasks"]}
+        assert states == {"TSK-01": "ok", "TSK-02": "never"}                                       # only what was done moves
+        run(api.close_action(Req(body), work["id"]))
+        assert len(contract.load("plant1")["log"]) == 3                                            # closed twice, logged once
+        lines = dict(api.work_report.rows(done, {t["id"]: t for t in contract.load("plant1")["tasks"]}))
+        assert lines["Fuori servizio"].endswith("(1 h 30 min)") and lines["Spese"] == "120.50 EUR - extra contratto" and lines["Strumenti"] == "DRONE"
+        data = run(api.get_report(ADMIN, work["id"]))
+        text = zipfile.ZipFile(io.BytesIO(data)).read("word/document.xml").decode("utf-8")
+        assert "Tutto regolare" in text and "manca acqua" in text and "REPORT UMIDIT" not in text
+        run(api.mark_action(ADMIN, work["id"], "reopen"))
+        assert len(contract.load("plant1")["log"]) == 1 and refused(api.get_report(ADMIN, work["id"]), 400)
+        contract.ROOT = api.ROOT
 
 
 def test_plant_poa_from_the_table_when_the_snapshot_has_none():

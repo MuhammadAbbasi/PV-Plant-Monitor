@@ -269,3 +269,5 @@ android-app/release/
 
 # photos people attach to planned work in the app
 db/action_photos/
+db/contract_*.json
+db/report_template_*.docx

@@ -20,12 +20,12 @@ from pathlib import Path
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 
 from dashboard.mobile_logic import (SLOT_TIMES, TtlCache, alert_class, alert_key, day_slots, handled, inverter_totals, planned_trackers, string_history, tracker_stop, dedupe_alerts, heat_row, logger_source,
                                     keep_strings, merge_power, minute_of, newest_slot, normalize_alert, num, plant_state,
                                     power_limit_alerts, string_verdicts, to_iso, unless_missing)
-from dashboard import users
+from dashboard import contract, users, work_report
 from plants import plant_name
 
 logger = logging.getLogger(__name__)
@@ -45,6 +45,7 @@ PHOTO_DIR = ROOT / "db" / "action_photos"                    # one folder per ac
 MAX_PHOTO = 3 * 1024 * 1024    # the app shrinks a photo to well under this
 MAX_PHOTOS = 30                # per action
 MAX_COMMENTS = 300
+MAX_TASKS = 60                 # contract tasks one piece of work can cover
 ACTION_KEEP_DAYS = 365         # finished work stays a year: it is the record of what was done
 PLANT1_BUSY = ROOT / ".extraction_busy"         # written by vcom_monitor.py while it extracts
 REFETCH_ETA_S = {"plant1": 120, "plant2": 30}
@@ -1110,7 +1111,7 @@ def _change_planned(change) -> dict:
     now = datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
     oldest = (datetime.now() - timedelta(days=ACTION_KEEP_DAYS)).strftime("%Y-%m-%dT%H:%M:%S")
     with _marks_lock:
-        actions = [a for a in _planned() if not a.get("done_at") or a["done_at"] >= oldest]
+        actions = [a for a in _planned() if not a.get("done_at") or a["done_at"] >= oldest or a.get("report")]   # a report is kept
         change(actions, now)
         tmp = ACTIONS_FILE.with_suffix(".tmp")
         tmp.write_text(json.dumps(actions, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
@@ -1120,7 +1121,7 @@ def _change_planned(change) -> dict:
 
 def _add_planned(title: str, detail: str, plant: str, start: Optional[str], end: Optional[str], alert_id: Optional[str],
                  trackers: Optional[list[int]] = None, kinds: Optional[list[str]] = None, on: Optional[dict] = None,
-                 by: Optional[dict] = None, assignee: Optional[dict] = None) -> dict:
+                 by: Optional[dict] = None, assignee: Optional[dict] = None, more: Optional[dict] = None) -> dict:
     alert = None
     if alert_id:                        # the alert's own words are copied: the entry outlives the alert
         active = _cached(LIVE_CACHE, ("alerts", plant), _all_alerts, [plant])["active"]
@@ -1129,7 +1130,7 @@ def _add_planned(title: str, detail: str, plant: str, start: Optional[str], end:
     entry = {"id": uuid.uuid4().hex[:12], "title": title, "detail": detail, "plant": plant, "start": start, "end": end,
              "alert": alert, "trackers": trackers, "kinds": kinds or [], "on": on or {}, "done_at": None,
              "by": (by or {}).get("username"), "by_name": (by or {}).get("name"),
-             "assignee": (assignee or {}).get("username"), "assignee_name": (assignee or {}).get("name"), "comments": []}
+             "assignee": (assignee or {}).get("username"), "assignee_name": (assignee or {}).get("name"), "comments": [], **(more or {})}
     saved = _change_planned(lambda actions, now: actions.append({**entry, "created_at": now}))
     _tell(entry, by or {}, "assigned")
     return saved
@@ -1181,11 +1182,14 @@ async def get_actions(request: Request):
 async def add_action(request: Request, assignee: Optional[str] = None, title: Optional[str] = None, detail: Optional[str] = None, plant: Optional[str] = None,
                      start: Optional[str] = None, end: Optional[str] = None, alert: Optional[str] = None,
                      tfrom: Optional[int] = None, tto: Optional[int] = None, kinds: Optional[str] = None,
-                     inverters: Optional[str] = None, strings: Optional[str] = None, panels: Optional[str] = None):
+                     inverters: Optional[str] = None, strings: Optional[str] = None, panels: Optional[str] = None,
+                     tasks: Optional[str] = None, priority: Optional[str] = None):
     """Plan work, or keep an alert as something to do. start and end are plant time, 'YYYY-MM-DDTHH:MM'.
     tfrom..tto: the tracker numbers the work is on; while it lasts they are not reported as stopped.
     kinds: what is done, comma separated (cleaning, thermography, ...); inverters, strings, panels: what it is on,
-    as the person wrote it. Without a title the kinds are the title. assignee: the user name of who does it."""
+    as the person wrote it. Without a title the kinds are the title. assignee: the user name of who does it.
+    tasks: ids of the contract tasks this work covers, comma separated. priority: critical | high | medium | low, the
+    contract's class of a fault; the times to answer and to be on site count from now."""
     user = _need(request, "plan")
     person = _assignee(assignee)
     kind_list = [k.strip()[:30] for k in (kinds or "").split(",") if k.strip()][:8]
@@ -1201,8 +1205,17 @@ async def add_action(request: Request, assignee: Optional[str] = None, title: Op
         trackers = [tfrom or tto, tto or tfrom]
         if not 1 <= trackers[0] <= trackers[1] <= 9999:
             raise HTTPException(status_code=400, detail="Tracker numbers not understood")
-    return _reply(await asyncio.to_thread(_add_planned, title, (detail or "").strip()[:1000], _plant_id(plant), start, end, alert, trackers,
-                                          kind_list, on, user, person))
+    pid = _plant_id(plant)
+    known = {t["id"] for t in contract.load(pid)["tasks"]}
+    more: dict = {"tasks": [t for t in dict.fromkeys(x.strip() for x in (tasks or "").split(",")) if t in known][:MAX_TASKS]}
+    if priority:
+        if priority not in contract.SLA:
+            raise HTTPException(status_code=400, detail="Unknown priority")
+        remote, site = contract.SLA[priority]
+        more.update(priority=priority, remote_by=(datetime.now() + timedelta(hours=remote)).strftime("%Y-%m-%dT%H:%M"),
+                    site_by=(datetime.now() + timedelta(hours=site)).strftime("%Y-%m-%dT%H:%M"))
+    return _reply(await asyncio.to_thread(_add_planned, title, (detail or "").strip()[:1000], pid, start, end, alert, trackers,
+                                          kind_list, on, user, person, more))
 
 
 @router.post("/actions/mark")
@@ -1221,9 +1234,89 @@ async def mark_action(request: Request, id: Optional[str] = None, do: Optional[s
             else:
                 a["done_at"], a["done_by"] = (now, user["name"]) if do == "done" else (None, None)
     saved = await asyncio.to_thread(_change_planned, change)
+    if do == "reopen":
+        await asyncio.to_thread(contract.drop_log, str(action.get("plant")), id)
     if do != "delete":
         _tell(action, user, do)
     return _reply(_seen(saved, user))
+
+
+@router.get("/contract")
+async def get_contract(plant: Optional[str] = None):
+    """The contract's tasks with when each was last done and is next due. state: late | soon | ok | never (not done
+    yet) | daily (checked from remote every day) | none (not scheduled). Empty for a plant without a contract file."""
+    return _reply(await asyncio.to_thread(contract.schedule, _plant_id(plant), datetime.now().date()))
+
+
+@router.post("/actions/close")
+async def close_action(request: Request, id: Optional[str] = None):
+    """Finishes work with its closing report. JSON, every field optional: found (what was found and done), cause,
+    type (ordinary | extraordinary), origin (preventive | predictive | fault), down_from and down_to (plant time, the
+    out-of-service period), down_what, cost (EUR), cost_extra (not included in the contract), who (the people on
+    site), tasks: [{id, status, note}] for the contract tasks of this work. Each task is written to the contract's
+    log; the ones done move their next due date."""
+    user = _who(request)
+    action = _action_for(id, user)
+    try:
+        body = await request.json()
+    except Exception:
+        body = None
+    body = body if isinstance(body, dict) else {}
+
+    def words(key: str, size: int) -> str:
+        return str(body.get(key) or "").strip()[:size]
+    down_from, down_to = _when(words("down_from", 16)), _when(words("down_to", 16))
+    if bool(down_from) != bool(down_to) or (down_from and down_to < down_from):
+        raise HTTPException(status_code=400, detail="Give the out-of-service start and end, the end after the start")
+    try:
+        cost = round(float(body["cost"]), 2) if body.get("cost") not in (None, "") else None
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="The expense is not a number")
+    if cost is not None and not 0 <= cost < 1e7:
+        raise HTTPException(status_code=400, detail="The expense is not a number")
+    given = {t.get("id"): t for t in body.get("tasks") or [] if isinstance(t, dict)} if isinstance(body.get("tasks"), list) else {}
+    tasks = [{"id": t, "status": given.get(t, {}).get("status") if given.get(t, {}).get("status") in contract.STATUSES else contract.DONE,
+              "note": str(given.get(t, {}).get("note") or "").strip()[:300]} for t in action.get("tasks") or []]
+    report = {"found": words("found", 2000), "cause": words("cause", 2000),
+              "type": words("type", 20) if words("type", 20) in work_report.TYPES else "",
+              "origin": words("origin", 20) if words("origin", 20) in work_report.ORIGINS else "",
+              "down_from": down_from, "down_to": down_to, "down_what": words("down_what", 200), "cost": cost,
+              "cost_extra": bool(body.get("cost_extra")), "who": words("who", 120) or user["name"], "by": user["name"], "tasks": tasks}
+
+    def change(actions: list, now: str) -> None:
+        for a in [a for a in actions if a.get("id") == id]:
+            a["done_at"], a["done_by"], a["report"] = now, user["name"], report
+    saved = await asyncio.to_thread(_change_planned, change)
+    plant, today = str(action.get("plant")), _today()
+    day = min((action.get("start") or today)[:10], today)          # the day it was planned for, never a day still to come
+    company = {t["id"]: t.get("company", "") for t in contract.load(plant)["tasks"]}
+
+    def log() -> None:
+        contract.drop_log(plant, id)                                # closed twice: the newer report counts
+        contract.add_log(plant, [{"date": day, "task": t["id"], "company": company.get(t["id"], ""), "who": report["who"],
+                                  "status": t["status"], "found": t["note"] or report["found"][:300], "part": "", "ref": "app",
+                                  "action": id} for t in tasks])
+    await asyncio.to_thread(log)
+    _tell(action, user, "done")
+    return _reply(_seen(saved, user))
+
+
+@router.get("/actions/report")
+async def get_report(request: Request, id: Optional[str] = None):
+    """The Word report of finished work, in the layout of the reports sent to the client."""
+    action = _action_for(id, _who(request))
+    if not action.get("done_at"):
+        raise HTTPException(status_code=400, detail="The work is not finished yet")
+    plant = str(action.get("plant"))
+    tasks = {t["id"]: t for t in contract.load(plant)["tasks"]}
+    try:
+        data = await asyncio.to_thread(work_report.build, action, tasks, plant_name(plant, plant.title()),
+                                       ROOT / "db" / f"report_template_{plant}.docx", PHOTO_DIR / action["id"])
+    except ImportError:
+        raise HTTPException(status_code=400, detail="The server cannot write Word files yet: python-docx is not installed on it")
+    name = f"{action['done_at'][:10].replace('-', '.')} {plant.upper()} - Report intervento.docx"
+    return Response(data, media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                    headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
 
 @router.post("/actions/assign")
