@@ -80,6 +80,8 @@ internal fun shrink(context: Context, uri: Uri): ByteArray? {
     }
 }
 
+private const val MAX_PICK = 10
+
 /** Comments and photos of one piece of work, oldest first, and the row to add one. [act] sends and reloads. */
 @Composable
 internal fun TaskThread(work: PlannedAction, api: Api, act: (suspend () -> ApiResult<PlannedActions>) -> Unit) {
@@ -99,7 +101,19 @@ internal fun TaskThread(work: PlannedAction, api: Api, act: (suspend () -> ApiRe
         FileProvider.getUriForFile(context, "${context.packageName}.files", file)
     }
     val take = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { taken -> if (taken) send(shot) }
-    val pick = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri -> if (uri != null) send(uri) }
+    // Several at once: sent one after the other, the caption on the first.
+    val pick = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(MAX_PICK)) { uris ->
+        if (uris.isNotEmpty()) act {
+            var result: ApiResult<PlannedActions> = ApiResult.Failed("The photo could not be read")
+            for (uri in uris) {
+                val jpeg = withContext(Dispatchers.IO) { shrink(context, uri) } ?: continue
+                result = api.addPhoto(work.id, jpeg, text.trim())
+                if (result !is ApiResult.Ok) break
+                text = ""
+            }
+            result
+        }
+    }
 
     Column {
         for (c in work.comments) Column(Modifier.padding(top = 8.dp)) {
@@ -113,7 +127,7 @@ internal fun TaskThread(work: PlannedAction, api: Api, act: (suspend () -> ApiRe
                 TextButton(onClick = { menu = true }) { Text("Photo") }
                 DropdownMenu(menu, onDismissRequest = { menu = false }) {
                     DropdownMenuItem(text = { Text("Take a photo") }, onClick = { menu = false; take.launch(shot) })
-                    DropdownMenuItem(text = { Text("Choose a photo") }, onClick = {
+                    DropdownMenuItem(text = { Text("Choose photos") }, onClick = {
                         menu = false
                         pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                     })
