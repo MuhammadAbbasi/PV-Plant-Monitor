@@ -146,8 +146,9 @@ class Api(private val session: Session) {
         call("api/mobile/actions", PlannedActions.serializer(), "assignee" to assignee, "title" to title, "detail" to detail, "plant" to plant,
             "start" to start, "end" to end, "alert" to alertId,
             "tfrom" to trackers?.first?.toString(), "tto" to trackers?.last?.toString(),
-            "kinds" to kinds.joinToString(",").ifEmpty { null }, "inverters" to on["inverters"], "strings" to on["strings"],
-            "panels" to on["panels"], "tasks" to tasks.joinToString(",").ifEmpty { null }, "priority" to priority,
+            "kinds" to kinds.joinToString(",").ifEmpty { null },
+            "parts" to on.takeIf { it.isNotEmpty() }?.let { JsonObject(it.mapValues { (_, v) -> kotlinx.serialization.json.JsonPrimitive(v) }).toString() },
+            "tasks" to tasks.joinToString(",").ifEmpty { null }, "priority" to priority,
             method = "POST", body = OnceOnly, http = freshClient)
 
     /** The contract's tasks of that plant with when each is due; no tasks for a plant without a contract. */

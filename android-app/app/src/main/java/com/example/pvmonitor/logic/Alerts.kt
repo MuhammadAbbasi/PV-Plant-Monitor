@@ -128,3 +128,15 @@ fun dueWords(state: String, left: Int?): String = when {
 /** Soonest first; work without a time after the rest, oldest first. */
 fun sortPlanned(actions: List<PlannedAction>): List<PlannedAction> =
     actions.sortedWith(compareBy<PlannedAction> { it.start == null }.thenBy { it.start }.thenBy { it.createdAt })
+
+/** The plant part a section of the contract is about ("3. Inverter" is inverters); none for reporting. */
+fun partOfSection(section: String): String? = when (section.trim().takeWhile { it.isDigit() }.toIntOrNull()) {
+    1 -> "panels"; 2 -> "string_boxes"; 3 -> "inverters"; 4 -> "lv_panels"; 5 -> "transformers"; 6 -> "mv_panels"; 7 -> "cabins"
+    8 -> "cables"; 9 -> "grounds"; 10 -> "cctv"; 11 -> "meteo"; 12 -> "aux"; 13 -> "monitoring"; else -> null
+}
+
+/** The contract's kind of a task in the words of the plan form. */
+fun kindOfTask(kind: String): String? = when (kind.trim().lowercase()) {
+    "ispezione/controllo" -> "Inspection"; "verifica efficienza" -> "Efficiency check"; "monitoraggio" -> "Monitoring"
+    "pulizia" -> "Cleaning"; "termografia" -> "Thermography"; "report" -> "Report"; else -> null
+}

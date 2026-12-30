@@ -20,6 +20,12 @@ class LogicTest {
             listOf(dueWords("late", -85), dueWords("soon", 0), dueWords("soon", 5), dueWords("never", null), dueWords("daily", null)))
     }
 
+    @Test fun contractTask_givesThePlanFormItsKindAndPart() {
+        assertEquals(listOf("meteo", "cabins", "panels", null), listOf("11. Stazione meteorologica e contatori",
+            "7. Cabine/sottostazioni (inverter, MT, trasformatori, contatori, altri)", "1. Generatore fotovoltaico", "14. Reporting").map(::partOfSection))
+        assertEquals(listOf("Cleaning", "Inspection", null), listOf("Pulizia", "Ispezione/Controllo", "Altro").map(::kindOfTask))
+    }
+
     @Test fun plain_dropsPictograms() {
         assertEquals("TX1-INV07 PR low", plain("\uD83D\uDD34 TX1-INV07 \u26A0\uFE0F PR low"))
         assertEquals("Power 12 kW → 0 kW", plain("Power 12 kW → 0 kW")) // arrows and units stay

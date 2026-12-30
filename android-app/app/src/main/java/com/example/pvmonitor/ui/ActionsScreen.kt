@@ -1,34 +1,47 @@
 package com.example.pvmonitor.ui
 
 import androidx.compose.animation.animateContentSize
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TimePicker
 import androidx.compose.material3.rememberDatePickerState
+import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -42,8 +55,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.example.pvmonitor.data.Alert
 import com.example.pvmonitor.data.AlertsResponse
 import com.example.pvmonitor.data.Api
@@ -57,8 +73,10 @@ import com.example.pvmonitor.logic.clock
 import com.example.pvmonitor.logic.groupAlerts
 import com.example.pvmonitor.logic.identity
 import com.example.pvmonitor.logic.inverterRanges
+import com.example.pvmonitor.logic.kindOfTask
 import com.example.pvmonitor.logic.open
 import com.example.pvmonitor.logic.parseTime
+import com.example.pvmonitor.logic.partOfSection
 import com.example.pvmonitor.logic.plain
 import com.example.pvmonitor.logic.plannedState
 import com.example.pvmonitor.logic.plannedWhen
@@ -138,23 +156,27 @@ fun ActionsScreen(alerts: Loaded<AlertsResponse>, api: Api, plants: List<String>
             if (about.isNotEmpty()) onRefresh()
         }
     }
+    val active = alerts.value?.active
+    val todo = sortAlerts(active.orEmpty().filter { it.cls == "now" || it.cls == "plan" })
+    val (open, handled) = todo.partition { it.open }
+    val (work, finished) = sortPlanned(planned.orEmpty()).partition { it.doneAt == null }
+    val done = finished.size + handled.size
+    // Past appears with the first finished entry: the record of what was done, newest first.
+    val contract = contracts[contractPlant] ?: contracts.values.firstOrNull()
+    // The number after Contract is the overdue tasks. Short labels: three tabs share a phone's width.
+    val tabs = listOfNotNull(0 to "Current", (1 to "Past · $done").takeIf { done > 0 },
+        contract?.let { c -> 2 to "Contract" + c.tasks.count { it.state == "late" }.let { if (it > 0) " · $it" else "" } })
+    val shown = tab.takeIf { t -> tabs.any { it.first == t } } ?: 0
+    val choosing = shown == 2 && contract != null && picked.isNotEmpty() && me.can("plan")
+    Box(Modifier.fillMaxSize()) {
     ScreenList(alerts.loading, onRefresh) {
         pollError(null, alerts.error)?.let { item { ErrorBanner(it, onRefresh) } }
         (failed ?: NOT_SAVED.takeIf { planFailed })?.let { item { Notice(it) } }
-        val active = alerts.value?.active
-        val todo = sortAlerts(active.orEmpty().filter { it.cls == "now" || it.cls == "plan" })
-        val (open, handled) = todo.partition { it.open }
-        val (work, finished) = sortPlanned(planned.orEmpty()).partition { it.doneAt == null }
-        val done = finished.size + handled.size
-        // Past appears with the first finished entry: the record of what was done, newest first.
-        val contract = contracts[contractPlant] ?: contracts.values.firstOrNull()
-        val tabs = listOfNotNull(0 to "Current", (1 to "Past · $done").takeIf { done > 0 },
-            contract?.let { c -> 2 to "Contract" + c.tasks.count { it.state == "late" }.let { if (it > 0) " · $it late" else "" } })
-        val shown = tab.takeIf { t -> tabs.any { it.first == t } } ?: 0
         if (tabs.size > 1) item(key = "tabs") {
             SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
                 tabs.forEachIndexed { i, (value, label) ->
-                    SegmentedButton(selected = shown == value, onClick = { tab = value }, shape = SegmentedButtonDefaults.itemShape(i, tabs.size)) { Text(label) }
+                    SegmentedButton(selected = shown == value, onClick = { tab = value }, shape = SegmentedButtonDefaults.itemShape(i, tabs.size),
+                        icon = {}) { Text(label, maxLines = 1) }
                 }
             }
         }
@@ -168,21 +190,18 @@ fun ActionsScreen(alerts: Loaded<AlertsResponse>, api: Api, plants: List<String>
                         }
                         FilterChip(selected = !allTasks, onClick = { allTasks = false }, label = { Text("Due") })
                         FilterChip(selected = allTasks, onClick = { allTasks = true }, label = { Text("All ${contract.tasks.size}") })
-                    }
-                    if (me.can("plan")) Row(verticalAlignment = Alignment.CenterVertically) {
-                        TextButton(onClick = { picked = picked + contract.everyVisit }) { Text("Add the every-visit tasks") }
-                        if (picked.isNotEmpty()) TextButton(onClick = { picked = emptySet() }) { Text("Clear") }
-                        Box(Modifier.weight(1f))
-                        TextButton(enabled = picked.isNotEmpty(), onClick = {
-                            contractPlant = contract.plant
-                            planTasks = contract.tasks.filter { it.id in picked }
-                            planFor = emptyList()
-                        }) { Text("Plan ${picked.size}") }
+                        // The tasks done at every visit to the site, ticked or unticked together.
+                        if (me.can("plan") && contract.everyVisit.isNotEmpty()) {
+                            val every = picked.containsAll(contract.everyVisit)
+                            FilterChip(selected = every, onClick = { picked = if (every) picked - contract.everyVisit.toSet() else picked + contract.everyVisit },
+                                label = { Text("Every visit · ${contract.everyVisit.size}") })
+                        }
                     }
                 }
             }
             if (!allTasks && contract.tasks.none { it.state in DUE }) item { EmptyState("Nothing is due in the next 14 days", good = true) }
             contractItems(contract, picked, allTasks) { id -> if (me.can("plan")) picked = if (id in picked) picked - id else picked + id }
+            if (choosing) item(key = "contract-bar-room") { Spacer(Modifier.height(64.dp)) }
             return@ScreenList
         }
         if (shown == 1) {
@@ -234,12 +253,29 @@ fun ActionsScreen(alerts: Loaded<AlertsResponse>, api: Api, plants: List<String>
         else if (open.isEmpty()) item { EmptyState("No alert needs action", good = alerts.error == null) }
 
     }
+    // What is ticked stays in reach at the bottom, like a shop's basket, however far the list is scrolled.
+    if (choosing && contract != null) Surface(
+        Modifier.align(Alignment.BottomCenter).padding(16.dp).widthIn(max = 608.dp).fillMaxWidth(),
+        shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.primaryContainer, shadowElevation = 6.dp,
+    ) {
+        Row(Modifier.padding(start = 16.dp, top = 8.dp, end = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(if (picked.size == 1) "1 task" else "${picked.size} tasks", Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
+            TextButton(onClick = { picked = emptySet() }) { Text("Clear") }
+            Button(onClick = {
+                contractPlant = contract.plant
+                planTasks = contract.tasks.filter { it.id in picked }
+                planFor = emptyList()
+            }) { Text("Plan visit") }
+        }
+    }
+    }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun MarkButtons(group: List<Alert>, mark: (List<Alert>, String, Int?) -> Unit, inWork: Boolean, onPlan: () -> Unit) {
     var menu by remember { mutableStateOf(false) }
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    FlowRow(itemVerticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         val me = Account.me
         if (me.can("alerts")) TextButton(onClick = { mark(group, "done", null) }) { Text("Done") }
         if (me.can("alerts")) Box {
@@ -257,11 +293,19 @@ private fun MarkButtons(group: List<Alert>, mark: (List<Alert>, String, Int?) ->
 
 // Allegato 2.1.33, Tabella 2: hours until someone must be on site.
 private val PRIORITIES = listOf("critical" to "Critical · 2 h", "high" to "High · 4 h", "medium" to "Medium · 8 h", "low" to "Low · 24 h")
-private val KINDS = listOf("Mowing", "Cleaning", "Thermography", "Test", "Inspection", "Repair")
-private val TARGETS = listOf("inverters" to "Inverters", "strings" to "Strings", "panels" to "Panels")
-private val TARGET_HINTS = mapOf("inverters" to "TX1-01, TX1-05", "strings" to "TX1-01 MPPT 3A", "panels" to "Area 1, rows 4 to 9")
+private val KINDS = listOf("Inspection", "Cleaning", "Thermography", "Efficiency check", "Test", "Mowing", "Repair", "Replacement", "Monitoring", "Report")
+// The plant parts work can be on, after the sections of the contract's task table.
+private val PARTS = listOf(
+    "panels" to "Panels", "strings" to "Strings", "structures" to "Structures", "string_boxes" to "String boxes", "inverters" to "Inverters",
+    "lv_panels" to "LV panels", "transformers" to "Transformers", "mv_panels" to "MV switchgear", "cabins" to "Cabins", "cables" to "Cables",
+    "meteo" to "Weather station", "meters" to "Meters", "cctv" to "CCTV and security", "grounds" to "Roads, fence, vegetation",
+    "aux" to "Auxiliary and IT", "monitoring" to "Monitoring system",
+)
+private val PART_HINTS = mapOf("inverters" to "TX1-01, TX1-05", "strings" to "TX1-01 MPPT 3A", "panels" to "Area 1, rows 4 to 9", "cabins" to "TX2")
+private fun partName(key: String) = if (key == "trackers") "Trackers" else PARTS.firstOrNull { it.first == key }?.second ?: key
 
 /** Title, when, what and who; tapped, the whole text, the alert it came from and its comments and photos. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PlannedRow(
     work: PlannedAction, cleared: Boolean, api: Api, people: List<Person>, tasks: Map<String, ContractTask>,
@@ -308,7 +352,10 @@ private fun PlannedRow(
                 if (expanded && work.report == null) for (id in work.tasks) Text("$id · ${tasks[id]?.text.orEmpty()}", style = small, color = quiet, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 else if (work.report == null) Text("${work.tasks.size} contract tasks", style = small, color = quiet)
             }
-            for ((key, label) in TARGETS) work.on[key]?.let { Text("$label: $it", style = small, color = quiet) }
+            if (work.on.isNotEmpty()) {
+                Text(work.on.entries.joinToString(" · ") { (key, which) -> partName(key) + if (which.isBlank()) "" else ": $which" },
+                    style = small, color = quiet, maxLines = if (expanded) Int.MAX_VALUE else 2, overflow = TextOverflow.Ellipsis)
+            }
             if (work.detail.isNotBlank()) {
                 Text(work.detail, Modifier.padding(top = 4.dp), maxLines = if (expanded) Int.MAX_VALUE else 2, overflow = TextOverflow.Ellipsis)
             }
@@ -325,7 +372,7 @@ private fun PlannedRow(
                 val words = work.comments.size - shots
                 Text(listOfNotNull("$words comments".takeIf { words > 0 }, "$shots photos".takeIf { shots > 0 }).joinToString(" · "), style = small, color = quiet)
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 TextButton(onClick = { if (work.doneAt == null) closing = true else act { api.markAction(work.id, "reopen") } }) {
                     Text(if (work.doneAt == null) "Done" else "Reopen")
                 }
@@ -347,9 +394,55 @@ private fun PlannedRow(
     }
 }
 
+/** A field that is chosen, not typed: it shows the value and opens a picker when tapped. */
+@Composable
+private fun PickField(label: String, value: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    Box(modifier) {
+        OutlinedTextField(value, {}, Modifier.fillMaxWidth(), readOnly = true, singleLine = true, label = { Text(label) })
+        Box(Modifier.matchParentSize().clickable(onClick = onClick))
+    }
+}
+
+/** A drop-down that takes several of [choices]; [other], when given, is the tick of a last entry for one's own words. */
+@Composable
+private fun MultiPick(
+    label: String, choices: List<Pair<String, String>>, chosen: List<String>, onChange: (List<String>) -> Unit,
+    other: Boolean? = null, onOther: () -> Unit = {},
+) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        val names = chosen.map { key -> choices.firstOrNull { it.first == key }?.second ?: key } + listOfNotNull("Other".takeIf { other == true })
+        PickField(label, names.joinToString(", ").ifEmpty { "Choose" }) { open = true }
+        DropdownMenu(open, onDismissRequest = { open = false }) {
+            for ((key, name) in choices) DropdownMenuItem(
+                text = { Text(name) }, leadingIcon = { Checkbox(key in chosen, onCheckedChange = null) },
+                onClick = { onChange(if (key in chosen) chosen - key else chosen + key) },
+            )
+            if (other != null) DropdownMenuItem(text = { Text("Other") }, leadingIcon = { Checkbox(other, onCheckedChange = null) }, onClick = onOther)
+            DropdownMenuItem(text = { Text("Close", color = MaterialTheme.colorScheme.primary) }, onClick = { open = false })
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun TimeDialog(initial: LocalTime?, onDismiss: () -> Unit, onPick: (LocalTime?) -> Unit) {
+    val state = rememberTimePickerState(initial?.hour ?: 8, initial?.minute ?: 0, is24Hour = true)
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        confirmButton = { TextButton(onClick = { onPick(LocalTime.of(state.hour, state.minute)) }) { Text("OK") } },
+        dismissButton = { TextButton(onClick = { onPick(null) }) { Text("No time") } },
+        text = { TimePicker(state) },
+    )
+}
+
+@Composable
+private fun Heading(text: String) = Text(text, Modifier.padding(top = 4.dp), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+
 /**
  * Plans work: of one's own when [about] is empty, else about those alerts, whose words the server keeps with the entry.
  * An alert planned for later is postponed until the work starts, so it comes back when it is due.
+ * Work planned from contract [tasks] starts with their kinds and their parts of the plant.
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -369,14 +462,17 @@ fun PlanDialog(
     var detail by rememberSaveable { mutableStateOf(if (about.size > 1) inverterRanges(about.mapNotNull { it.inverter }) else "") }
     var plant by rememberSaveable { mutableStateOf(first?.plant ?: tasksPlant?.takeIf { tasks.isNotEmpty() } ?: plants.firstOrNull().orEmpty()) }
     var day by rememberSaveable { mutableStateOf<String?>(null) }   // ISO date; none: no time set
-    var from by rememberSaveable { mutableStateOf("") }
+    var from by rememberSaveable { mutableStateOf("") }             // HH:mm
     var to by rememberSaveable { mutableStateOf("") }
-    var kinds by rememberSaveable { mutableStateOf(listOf<String>()) }
-    var onWhat by rememberSaveable { mutableStateOf(listOf<String>()) }      // trackers, inverters, strings, panels
+    var kinds by rememberSaveable { mutableStateOf(tasks.mapNotNull { kindOfTask(it.kind) }.distinct()) }
+    var other by rememberSaveable { mutableStateOf(false) }         // a kind in one's own words
+    var custom by rememberSaveable { mutableStateOf("") }
+    var onWhat by rememberSaveable { mutableStateOf(tasks.mapNotNull { partOfSection(it.section) }.distinct()) }   // trackers and keys of PARTS
     var targets by rememberSaveable { mutableStateOf(mapOf<String, String>()) }
     var firstTracker by rememberSaveable { mutableStateOf("") }
     var lastTracker by rememberSaveable { mutableStateOf("") }
     var picking by remember { mutableStateOf(false) }
+    var timeFor by remember { mutableStateOf<String?>(null) }       // from | to
     var error by remember { mutableStateOf<String?>(null) }
     var saving by remember { mutableStateOf(false) }
     val today = plantToday()
@@ -391,10 +487,10 @@ fun PlanDialog(
         val t2 = lastTracker.trim().toIntOrNull() ?: t1
         val tracked = plant == "plant1" && "trackers" in onWhat
         val trackers = if (t1 != null && t2 != null && tracked) t1..t2 else null
-        val on = targets.filter { it.key in onWhat && it.value.isNotBlank() }.mapValues { it.value.trim() }
+        val on = (onWhat - "trackers").associateWith { targets[it].orEmpty().trim() }
+        val allKinds = kinds + listOfNotNull(custom.replace(',', ' ').trim().takeIf { other && it.isNotEmpty() })
         error = when {
-            title.isBlank() && kinds.isEmpty() -> "Pick the kind of work or write a title"
-            (from.isNotBlank() && f == null) || (to.isNotBlank() && t == null) -> "Write times as 05:30 (24 hours)"
+            title.isBlank() && allKinds.isEmpty() -> "Pick the kind of work or write a title"
             t != null && f == null -> "Set the start time too"
             t != null && f != null && t < f -> "The end is before the start"
             tracked && (trackers == null || trackers.first < 1 || trackers.isEmpty()) ->
@@ -408,7 +504,7 @@ fun PlanDialog(
         val end = t?.let { date?.atTime(it)?.toString() }
         saving = true
         scope.launch {
-            val result = api.addAction(title.trim(), detail.trim(), plant, start, end, first?.id, trackers, kinds, on, assignee, tasks.map { it.id }, priority)
+            val result = api.addAction(title.trim(), detail.trim(), plant, start, end, first?.id, trackers, allKinds, on, assignee, tasks.map { it.id }, priority)
             if (result is ApiResult.Ok) {
                 val minutes = serverTime(start)?.let { Duration.between(plantNow(), it).toMinutes() } ?: 0
                 if (minutes > 0) for ((p, list) in about.groupBy { it.plant }) {
@@ -423,7 +519,7 @@ fun PlanDialog(
     }
 
     if (picking) {
-        val state = rememberDatePickerState()
+        val state = rememberDatePickerState(day?.let { LocalDate.parse(it).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli() })
         DatePickerDialog(
             onDismissRequest = { picking = false },
             confirmButton = {
@@ -434,79 +530,90 @@ fun PlanDialog(
             },
         ) { DatePicker(state) }
     }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(if (about.isEmpty()) "Plan work" else "Add to actions") },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    for (k in KINDS) FilterChip(selected = k in kinds, onClick = { kinds = if (k in kinds) kinds - k else kinds + k }, label = { Text(k) })
+    timeFor?.let { which ->
+        TimeDialog(parseTime(if (which == "from") from else to), onDismiss = { timeFor = null }) { time ->
+            val text = time?.format(DateTimeFormatter.ofPattern("HH:mm")).orEmpty()
+            if (which == "from") from = text else to = text
+            timeFor = null
+        }
+    }
+    val small = MaterialTheme.typography.bodySmall
+    val quiet = MaterialTheme.colorScheme.onSurfaceVariant
+    // The whole screen: the form is long, and a narrow dialog wrapped every row of it.
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface(Modifier.fillMaxSize()) {
+            Column(Modifier.imePadding()) {
+                Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = onDismiss) { Text("Cancel") }
+                    Text(if (about.isEmpty()) "Plan work" else "Add to actions", Modifier.weight(1f),
+                        style = MaterialTheme.typography.titleLarge, textAlign = TextAlign.Center)
+                    Button(onClick = ::save, enabled = !saving) { Text("Save") }
                 }
-                OutlinedTextField(title, { title = it.take(120) }, Modifier.fillMaxWidth(), singleLine = true,
-                    label = { Text(if (kinds.isEmpty()) "Title" else "Title (optional)") })
-                OutlinedTextField(
-                    detail, { detail = it.take(1000) }, Modifier.fillMaxWidth(), label = { Text("Details") }, minLines = 2,
-                )
-                if (tasks.isNotEmpty()) Text("Contract tasks: " + tasks.joinToString(", ") { it.id.removePrefix("TSK-") },
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                if (about.isNotEmpty()) {
-                    Text("Contract priority", style = MaterialTheme.typography.labelLarge)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        for ((value, label) in PRIORITIES) FilterChip(selected = priority == value,
-                            onClick = { priority = if (priority == value) null else value }, label = { Text(label) })
+                HorizontalDivider()
+                error?.let { Text(it, Modifier.padding(start = 16.dp, top = 8.dp, end = 16.dp), color = MaterialTheme.colorScheme.error) }
+                Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Heading("What")
+                    MultiPick("Kind of work", KINDS.map { it to it }, kinds, { kinds = it }, other) { other = !other }
+                    if (other) OutlinedTextField(custom, { custom = it.take(30) }, Modifier.fillMaxWidth(), singleLine = true, label = { Text("Other kind of work") })
+                    OutlinedTextField(title, { title = it.take(120) }, Modifier.fillMaxWidth(), singleLine = true,
+                        label = { Text(if (kinds.isEmpty() && !other) "Title" else "Title (optional)") })
+                    OutlinedTextField(detail, { detail = it.take(1000) }, Modifier.fillMaxWidth(), label = { Text("Details") }, minLines = 2)
+                    if (tasks.isNotEmpty()) Column {
+                        var all by remember { mutableStateOf(false) }
+                        Text("${tasks.size} contract tasks", style = MaterialTheme.typography.labelLarge)
+                        for (t in if (all) tasks else tasks.take(4)) {
+                            Text("${t.id.removePrefix("TSK-")} · ${t.text}", style = small, color = quiet, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        if (tasks.size > 4) TextButton(onClick = { all = !all }, contentPadding = PaddingValues(0.dp)) {
+                            Text(if (all) "Show fewer" else "Show all ${tasks.size}")
+                        }
                     }
-                }
-                if (about.isEmpty() && tasks.isEmpty() && plants.size > 1) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    for (p in plants) FilterChip(selected = plant == p, onClick = { plant = p }, label = { Text(plantName(p)) })
-                }
-                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    val days = listOf(null to "No date", today.toString() to "Today", today.plusDays(1).toString() to "Tomorrow")
-                    for ((value, label) in days) FilterChip(selected = day == value, onClick = { day = value }, label = { Text(label) })
-                    val other = day?.takeIf { d -> days.none { it.first == d } }
-                    FilterChip(selected = other != null, onClick = { picking = true }, label = {
-                        Text(other?.let { LocalDate.parse(it).format(DateTimeFormatter.ofPattern("d MMM", Locale.US)) } ?: "Other day")
-                    })
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    val numbers = KeyboardOptions(keyboardType = KeyboardType.Number)
-                    OutlinedTextField(from, { from = it.take(5) }, Modifier.weight(1f), label = { Text("From") },
-                        placeholder = { Text("05:30") }, singleLine = true, keyboardOptions = numbers)
-                    OutlinedTextField(to, { to = it.take(5) }, Modifier.weight(1f), label = { Text("To") },
-                        placeholder = { Text("12:00") }, singleLine = true, keyboardOptions = numbers)
-                }
-                Text("On", style = MaterialTheme.typography.labelLarge)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    val choices = (if (plant == "plant1") listOf("trackers" to "Trackers") else emptyList()) + TARGETS
-                    for ((key, label) in choices) {
-                        FilterChip(selected = key in onWhat, onClick = { onWhat = if (key in onWhat) onWhat - key else onWhat + key }, label = { Text(label) })
+                    if (about.isNotEmpty()) {
+                        Text("Contract priority", style = MaterialTheme.typography.labelLarge)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            for ((value, label) in PRIORITIES) FilterChip(selected = priority == value,
+                                onClick = { priority = if (priority == value) null else value }, label = { Text(label) })
+                        }
                     }
-                }
-                if (plant == "plant1" && "trackers" in onWhat) {
+                    Heading("Where")
+                    if (about.isEmpty() && tasks.isEmpty() && plants.size > 1) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        for (p in plants) FilterChip(selected = plant == p, onClick = { plant = p }, label = { Text(plantName(p)) })
+                    }
+                    MultiPick("Part of the plant", (if (plant == "plant1") listOf("trackers" to "Trackers") else emptyList()) + PARTS, onWhat, { onWhat = it })
+                    if (plant == "plant1" && "trackers" in onWhat) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            val numbers = KeyboardOptions(keyboardType = KeyboardType.Number)
+                            OutlinedTextField(firstTracker, { firstTracker = it.take(4) }, Modifier.weight(1f), label = { Text("Tracker from") },
+                                singleLine = true, keyboardOptions = numbers)
+                            OutlinedTextField(lastTracker, { lastTracker = it.take(4) }, Modifier.weight(1f), label = { Text("to") },
+                                singleLine = true, keyboardOptions = numbers)
+                        }
+                        Text("During the work these trackers are not reported as stopped.", style = small, color = quiet)
+                    }
+                    for (key in onWhat - "trackers") {
+                        OutlinedTextField(targets[key].orEmpty(), { targets = targets + (key to it.take(200)) }, Modifier.fillMaxWidth(),
+                            label = { Text("${partName(key)}: which (optional)") }, placeholder = PART_HINTS[key]?.let { { Text(it) } }, singleLine = true)
+                    }
+                    Heading("When")
+                    PickField("Date", day?.let { LocalDate.parse(it).format(DateTimeFormatter.ofPattern("EEE d MMM yyyy", Locale.US)) } ?: "No date") { picking = true }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        val numbers = KeyboardOptions(keyboardType = KeyboardType.Number)
-                        OutlinedTextField(firstTracker, { firstTracker = it.take(4) }, Modifier.weight(1f), label = { Text("Tracker from") },
-                            singleLine = true, keyboardOptions = numbers)
-                        OutlinedTextField(lastTracker, { lastTracker = it.take(4) }, Modifier.weight(1f), label = { Text("to") },
-                            singleLine = true, keyboardOptions = numbers)
+                        for ((value, label) in listOf(today.toString() to "Today", today.plusDays(1).toString() to "Tomorrow", null to "No date")) {
+                            FilterChip(selected = day == value, onClick = { day = value }, label = { Text(label) })
+                        }
                     }
-                    Text("During the work these trackers are not reported as stopped.",
-                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                for ((key, label) in TARGETS) if (key in onWhat) {
-                    OutlinedTextField(targets[key].orEmpty(), { targets = targets + (key to it.take(200)) }, Modifier.fillMaxWidth(),
-                        label = { Text(label) }, placeholder = { Text(TARGET_HINTS.getValue(key)) }, singleLine = true)
-                }
-                if (people.isNotEmpty()) {
-                    Text("Assign to", style = MaterialTheme.typography.labelLarge)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        for (p in people) FilterChip(selected = assignee == p.username,
-                            onClick = { assignee = if (assignee == p.username) null else p.username }, label = { Text(p.name) })
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        PickField("From", from.ifEmpty { "No time" }, Modifier.weight(1f)) { timeFor = "from" }
+                        PickField("To", to.ifEmpty { "No time" }, Modifier.weight(1f)) { timeFor = "to" }
+                    }
+                    if (people.isNotEmpty()) {
+                        Heading("Who")
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            for (p in people) FilterChip(selected = assignee == p.username,
+                                onClick = { assignee = if (assignee == p.username) null else p.username }, label = { Text(p.name) })
+                        }
                     }
                 }
-                error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             }
-        },
-        confirmButton = { TextButton(onClick = ::save, enabled = !saving) { Text("Save") } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
-    )
+        }
+    }
 }
