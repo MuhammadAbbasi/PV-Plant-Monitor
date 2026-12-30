@@ -25,7 +25,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from dashboard.mobile_logic import (SLOT_TIMES, TtlCache, alert_class, alert_key, day_slots, handled, inverter_totals, planned_trackers, string_history, tracker_stop, dedupe_alerts, heat_row, logger_source,
                                     keep_strings, merge_power, minute_of, newest_slot, normalize_alert, num, plant_state,
                                     power_limit_alerts, string_verdicts, to_iso, unless_missing)
-from dashboard import contract, users, work_report
+from dashboard import contract, users, work_report, work_setup
 from plants import plant_name
 
 logger = logging.getLogger(__name__)
@@ -1183,14 +1183,16 @@ async def add_action(request: Request, assignee: Optional[str] = None, title: Op
                      start: Optional[str] = None, end: Optional[str] = None, alert: Optional[str] = None,
                      tfrom: Optional[int] = None, tto: Optional[int] = None, kinds: Optional[str] = None,
                      inverters: Optional[str] = None, strings: Optional[str] = None, panels: Optional[str] = None,
-                     tasks: Optional[str] = None, priority: Optional[str] = None, parts: Optional[str] = None):
+                     tasks: Optional[str] = None, priority: Optional[str] = None, parts: Optional[str] = None,
+                     tools: Optional[str] = None):
     """Plan work, or keep an alert as something to do. start and end are plant time, 'YYYY-MM-DDTHH:MM'.
     tfrom..tto: the tracker numbers the work is on; while it lasts they are not reported as stopped.
     kinds: what is done, comma separated (cleaning, thermography, ...); inverters, strings, panels: what it is on,
     as the person wrote it. Without a title the kinds are the title. assignee: the user name of who does it.
     tasks: ids of the contract tasks this work covers, comma separated. priority: critical | high | medium | low, the
     contract's class of a fault; the times to answer and to be on site count from now.
-    parts: a JSON object of the plant parts the work is on (meteo, cabins, cables, ...) with which ones, or "" for all."""
+    parts: a JSON object of the plant parts the work is on (meteo, cabins, cables, ...) with which ones, or "" for all.
+    tools: a JSON list of the equipment taken along."""
     user = _need(request, "plan")
     person = _assignee(assignee)
     kind_list = [k.strip()[:30] for k in (kinds or "").split(",") if k.strip()][:8]
@@ -1217,6 +1219,14 @@ async def add_action(request: Request, assignee: Optional[str] = None, title: Op
     pid = _plant_id(plant)
     known = {t["id"] for t in contract.load(pid)["tasks"]}
     more: dict = {"tasks": [t for t in dict.fromkeys(x.strip() for x in (tasks or "").split(",")) if t in known][:MAX_TASKS]}
+    if tools:
+        try:
+            names = json.loads(tools)
+        except ValueError:
+            names = None
+        if not isinstance(names, list):
+            raise HTTPException(status_code=400, detail="Equipment not understood")
+        more["tools"] = [str(t).strip()[:80] for t in names if str(t).strip()][:20]
     if priority:
         if priority not in contract.SLA:
             raise HTTPException(status_code=400, detail="Unknown priority")
@@ -1225,6 +1235,41 @@ async def add_action(request: Request, assignee: Optional[str] = None, title: Op
                     site_by=(datetime.now() + timedelta(hours=site)).strftime("%Y-%m-%dT%H:%M"))
     return _reply(await asyncio.to_thread(_add_planned, title, (detail or "").strip()[:1000], pid, start, end, alert, trackers,
                                           kind_list, on, user, person, more))
+
+
+@router.get("/actions/safety")
+async def get_safety(request: Request, id: Optional[str] = None):
+    """The safety sheet of planned work as a Word file: its rules, PPE, equipment and the checklist of its tasks."""
+    action = _action_for(id, _who(request))
+    plant = str(action.get("plant"))
+    tasks = {t["id"]: t for t in contract.load(plant)["tasks"]}
+    setup = work_setup.load()
+    try:
+        data = await asyncio.to_thread(work_report.build_safety, action, tasks, plant_name(plant, plant.title()),
+                                       ROOT / "db" / f"report_template_{plant}.docx", setup, work_setup.topics_for(action, setup))
+    except ImportError:
+        raise HTTPException(status_code=400, detail="The server cannot write Word files yet: python-docx is not installed on it")
+    day = (action.get("start") or action.get("created_at") or "")[:10].replace("-", ".")
+    return Response(data, media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                    headers={"Content-Disposition": f'attachment; filename="{day} {plant.upper()} - Scheda di sicurezza.docx"'})
+
+
+@router.get("/setup")
+async def get_setup(request: Request):
+    """Who signs the documents, the equipment to choose from, the emergency numbers and the safety topics."""
+    _who(request)
+    return _reply(await asyncio.to_thread(work_setup.load))
+
+
+@router.post("/setup")
+async def save_setup(request: Request):
+    """Admins: replaces the whole setup with the JSON sent."""
+    if _who(request)["role"] != "admin":
+        raise HTTPException(status_code=403, detail="Only an admin changes the setup")
+    try:
+        return _reply(await asyncio.to_thread(work_setup.save, await request.json()))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=f"Setup not understood: {e}")
 
 
 @router.post("/actions/mark")
@@ -1320,7 +1365,8 @@ async def get_report(request: Request, id: Optional[str] = None):
     tasks = {t["id"]: t for t in contract.load(plant)["tasks"]}
     try:
         data = await asyncio.to_thread(work_report.build, action, tasks, plant_name(plant, plant.title()),
-                                       ROOT / "db" / f"report_template_{plant}.docx", PHOTO_DIR / action["id"])
+                                       ROOT / "db" / f"report_template_{plant}.docx", PHOTO_DIR / action["id"],
+                                       work_setup.load()["author"])
     except ImportError:
         raise HTTPException(status_code=400, detail="The server cannot write Word files yet: python-docx is not installed on it")
     name = f"{action['done_at'][:10].replace('-', '.')} {plant.upper()} - Report intervento.docx"

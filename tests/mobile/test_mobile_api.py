@@ -316,6 +316,19 @@ def test_contract_work_and_its_closing_report():
         parts = run(api.add_action(ADMIN, title="Meteo", plant="plant1", inverters="TX1-01", parts='{"meteo": "", "cabins": "TX2"}'))["actions"][-1]
         assert parts["on"] == {"inverters": "TX1-01", "meteo": "", "cabins": "TX2"}
         assert ("Componenti", "Inverter: TX1-01; Stazione meteo; Cabine: TX2") in api.work_report.rows(parts, {})
+        api.work_setup.FILE = Path(tmp) / "setup.json"
+        api.work_setup.FILE.write_text('{"author": "Mario Rossi"}', encoding="utf-8")       # the rest stays the default
+        assert refused(api.add_action(ADMIN, title="x", plant="plant1", tools="{}"), 400)
+        flight = run(api.add_action(ADMIN, title="Volo", plant="plant1", kinds="Thermography", tools='["FLIR termocamera"]', tasks="TSK-02"))["actions"][-1]
+        assert dict(api.work_report.rows(flight, {"TSK-02": {"tool": "DRONE"}}))["Strumenti"] == "FLIR termocamera, DRONE"
+        sheet = zipfile.ZipFile(io.BytesIO(run(api.get_safety(ADMIN, flight["id"])))).read("word/document.xml").decode("utf-8")
+        assert all(w in sheet for w in ("Regole generali", "Termografia e drone", "FLIR termocamera", "TSK-02", "Redatto da: Mario Rossi"))
+        assert "Sfalcio" not in sheet and "media tensione" not in sheet                           # only the topics of this work
+        assert refused(api.save_setup(Req({"author": "x"})), 400)
+        kept = run(api.save_setup(Req({"author": " Anna ", "equipment": ["Drone", " "], "safety": [{"title": "Volo", "for": ["Thermography"], "rules": ["a"]}]})))
+        assert kept["author"] == "Anna" and kept["equipment"] == ["Drone"] and kept["safety"][0]["for"] == ["thermography"]
+        assert [t["title"] for t in api.work_setup.topics_for(flight, run(api.get_setup(ADMIN)))] == ["Volo"]
+        api.work_setup.FILE = Path(tmp) / "none.json"
         assert refused(api.close_action(Req({"down_from": "2026-12-30T10:00"}), work["id"]), 400)
         assert refused(api.close_action(Req({"cost": "a lot"}), work["id"]), 400)
         body = {"found": "Tutto regolare", "type": "ordinary", "origin": "nonsense", "down_from": "2026-12-30T10:00", "down_to": "2026-12-30T11:30",
