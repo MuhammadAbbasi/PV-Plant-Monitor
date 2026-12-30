@@ -159,7 +159,7 @@ internal fun FetchNewData(fetch: Refetch, api: Api, plant: String) {
     Column(Modifier.bringIntoViewRequester(view), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Button(
             onClick = { fetch.start(api, plant, env.onUnauthorized) },
-            enabled = !fetch.running,
+            enabled = !fetch.running && Account.me.can("read"),
             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
         ) { Text(if (plant == "plant1") "Read VCOM now" else "Read new data") }
         if (fetch.running) LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -250,7 +250,7 @@ internal fun PlantPcReads(
                         reveal() // the answer appears in the row, at the end of the page
                     }
                 },
-                enabled = state != null && !sending && read?.status !in READ_PENDING,
+                enabled = Account.me.can("read") && state != null && !sending && read?.status !in READ_PENDING,
                 modifier = Modifier.heightIn(min = 48.dp),
             ) { Text(if (read?.status in READ_PENDING) "Reading" else "Read now") }
         }

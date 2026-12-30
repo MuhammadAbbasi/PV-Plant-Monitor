@@ -100,14 +100,14 @@ fun AlertsScreen(
         // What needs someone first, as on the Actions page; then what is only to read, one row per kind.
         val (read, act) = list.filter { it.open }.partition { it.level == "grey" }
         for (g in groupAlerts(act)) item(key = identity(g.first())) {
-            AlertRow(g, "Open plant", actions = { TextButton(onClick = { planFor = g }) { Text("Plan") } }) { onPlant(g.first().plant) }
+            AlertRow(g, "Open plant", actions = { if (Account.me.can("plan")) TextButton(onClick = { planFor = g }) { Text("Plan") } }) { onPlant(g.first().plant) }
         }
         if (read.isNotEmpty()) item(key = "read") { Text("To read", style = MaterialTheme.typography.titleMedium) }
         for (g in infoGroups(read)) item(key = identity(g.first()) + "read") {
             AlertRow(g, "Open plant", actions = {
                 Row {
-                    TextButton(onClick = { mark(g, "read", null) }) { Text("Mark as read") }
-                    TextButton(onClick = { planFor = g }) { Text("Add to actions") }
+                    if (Account.me.can("alerts")) TextButton(onClick = { mark(g, "read", null) }) { Text("Mark as read") }
+                    if (Account.me.can("plan")) TextButton(onClick = { planFor = g }) { Text("Add to actions") }
                 }
             }) {
                 onPlant(g.first().plant)

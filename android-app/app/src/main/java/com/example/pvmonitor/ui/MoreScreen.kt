@@ -124,6 +124,9 @@ fun MoreScreen(
         item {
             PlainCard {
                 Text("App version $version", style = MaterialTheme.typography.titleSmall)
+                Account.me.takeIf { it.name.isNotEmpty() }?.let {
+                    Text("Signed in as ${it.name} · ${it.role}", style = MaterialTheme.typography.bodySmall)
+                }
                 Text(session.baseUrl, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 TextButton(
                     onClick = { Updater.check(context, api, manual = true) },
@@ -134,6 +137,7 @@ fun MoreScreen(
             }
         }
         if (Updater.release != null) item { UpdateCard(api) }
+        if (Account.me.admin) item { PeopleCard(api) }
         item {
             OutlinedButton(
                 onClick = {

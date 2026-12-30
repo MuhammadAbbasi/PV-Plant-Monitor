@@ -51,6 +51,7 @@ internal fun <T> mapResponse(
         code == 401 && path.startsWith("api/mobile/") -> ApiResult.Unauthorized
         code == 401 -> ApiResult.Failed("The server refused the request")
         code == 429 -> ApiResult.Locked(lockMessage(body))
+        code == 400 || code == 403 -> ApiResult.Failed(bodyMessage(body) ?: "Server error ($code)")   // the server says why
         code !in 200..299 -> ApiResult.Failed("Server error ($code)")
         else -> try {
             ApiResult.Ok(json.decodeFromString(deserializer, body))
@@ -60,7 +61,9 @@ internal fun <T> mapResponse(
     }
 
 /** The lockout body is {"message": ...} from /login, or FastAPI's {"detail": ...}. */
-private fun lockMessage(body: String): String {
+private fun lockMessage(body: String): String = bodyMessage(body) ?: "Too many attempts. Try again in 5 minutes."
+
+private fun bodyMessage(body: String): String? {
     val fields = try {
         json.decodeFromString(JsonObject.serializer(), body)
     } catch (e: IllegalArgumentException) {
@@ -68,7 +71,6 @@ private fun lockMessage(body: String): String {
     }
     return listOf("message", "detail")
         .firstNotNullOfOrNull { key -> (fields?.get(key) as? JsonPrimitive)?.takeIf { it.isString }?.content }
-        ?: "Too many attempts. Try again in 5 minutes."
 }
 
 private fun <T> ApiResult<T>.discard(): ApiResult<Unit> = when (this) {
@@ -138,9 +140,9 @@ class Api(private val session: Session) {
     /** [start] and [end] are plant time, 'YYYY-MM-DDTHH:MM'; [alertId] keeps that alert's words with the entry. */
     suspend fun addAction(
         title: String, detail: String, plant: String, start: String?, end: String?, alertId: String?, trackers: IntRange? = null,
-        kinds: List<String> = emptyList(), on: Map<String, String> = emptyMap(),
+        kinds: List<String> = emptyList(), on: Map<String, String> = emptyMap(), assignee: String? = null,
     ): ApiResult<PlannedActions> =
-        call("api/mobile/actions", PlannedActions.serializer(), "title" to title, "detail" to detail, "plant" to plant,
+        call("api/mobile/actions", PlannedActions.serializer(), "assignee" to assignee, "title" to title, "detail" to detail, "plant" to plant,
             "start" to start, "end" to end, "alert" to alertId,
             "tfrom" to trackers?.first?.toString(), "tto" to trackers?.last?.toString(),
             "kinds" to kinds.joinToString(",").ifEmpty { null }, "inverters" to on["inverters"], "strings" to on["strings"],
@@ -150,6 +152,45 @@ class Api(private val session: Session) {
     suspend fun markAction(id: String, action: String): ApiResult<PlannedActions> =
         call("api/mobile/actions/mark", PlannedActions.serializer(), "id" to id, "do" to action,
             method = "POST", body = OnceOnly, http = freshClient)
+
+    /** Who is signed in and what they may do. */
+    suspend fun me(): ApiResult<Me> = call("api/mobile/me", Me.serializer())
+
+    /** Admins: every account. With "plan": the names work can be assigned to. */
+    suspend fun people(): ApiResult<People> = call("api/mobile/users", People.serializer())
+
+    /** Admins: creates the account, or changes the fields given (username, name, password, role, perms, disabled). */
+    suspend fun savePerson(fields: JsonObject): ApiResult<People> =
+        call("api/mobile/users", People.serializer(), method = "POST", body = jsonBody(fields), http = freshClient)
+
+    /** [user] null takes the work back from whoever had it. */
+    suspend fun assignAction(id: String, user: String?): ApiResult<PlannedActions> =
+        call("api/mobile/actions/assign", PlannedActions.serializer(), "id" to id, "user" to user.orEmpty(),
+            method = "POST", body = OnceOnly, http = freshClient)
+
+    suspend fun commentAction(id: String, text: String): ApiResult<PlannedActions> =
+        call("api/mobile/actions/comment", PlannedActions.serializer(), "id" to id,
+            method = "POST", body = jsonBody(buildJsonObject { put("text", text) }), http = freshClient)
+
+    /** [jpeg] becomes a comment with a photo; [text] is its caption. */
+    suspend fun addPhoto(id: String, jpeg: ByteArray, text: String): ApiResult<PlannedActions> =
+        call("api/mobile/actions/photo", PlannedActions.serializer(), "id" to id, "text" to text.ifBlank { null },
+            method = "POST", body = jpeg.toRequestBody("image/jpeg".toMediaType()), http = freshClient)
+
+    /** The JPEG bytes, or null when it cannot be had now. */
+    suspend fun photo(id: String, name: String): ByteArray? = withContext(Dispatchers.IO) {
+        try {
+            val url = "${session.baseUrl}/api/mobile/actions/photo".toHttpUrl().newBuilder()
+                .addQueryParameter("id", id).addQueryParameter("name", name).build()
+            val request = Request.Builder().url(url)
+            session.basicHeader()?.let { request.header("Authorization", it) }
+            client.newCall(request.build()).execute().use { if (it.isSuccessful) it.body.bytes() else null }
+        } catch (e: IOException) {
+            null
+        } catch (e: IllegalArgumentException) {
+            null
+        }
+    }
 
     suspend fun refetch(plant: String): ApiResult<RefetchStart> =
         call("api/mobile/refetch", RefetchStart.serializer(), "plant" to plant,
@@ -258,8 +299,9 @@ class Api(private val session: Session) {
     suspend fun <T> getRaw(path: String, deserializer: DeserializationStrategy<T>): ApiResult<T> =
         call(path.trimStart('/'), deserializer)
 
-    private fun tokenBody(token: String): RequestBody =
-        buildJsonObject { put("token", token) }.toString().toRequestBody("application/json".toMediaType())
+    private fun tokenBody(token: String): RequestBody = jsonBody(buildJsonObject { put("token", token) })
+
+    private fun jsonBody(fields: JsonObject): RequestBody = fields.toString().toRequestBody("application/json".toMediaType())
 
     private suspend fun <T> call(
         path: String,

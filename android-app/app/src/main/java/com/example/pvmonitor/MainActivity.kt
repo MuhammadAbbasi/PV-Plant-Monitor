@@ -62,6 +62,9 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.example.pvmonitor.data.Api
+import com.example.pvmonitor.data.ApiResult
+import com.example.pvmonitor.data.Me
+import com.example.pvmonitor.ui.Account
 import com.example.pvmonitor.data.Session
 import com.example.pvmonitor.push.createChannels
 import com.example.pvmonitor.push.registerPush
@@ -214,6 +217,10 @@ private fun App(session: Session, cache: PollCache, pending: String?, onOpened: 
         // Shared by the top bar and the screens, so they are polled once.
         val (plants, refreshPlants) = rememberPolled("plants".takeIf { signedIn }) { api.plants() }
         val (alerts, refreshAlerts) = rememberPolled("alerts".takeIf { signedIn }) { api.alerts() }
+        // With every alerts poll: a permission an admin changes reaches the phone within the minute.
+        LaunchedEffect(signedIn, alerts.value) {
+            if (!signedIn) Account.me = Me() else (api.me() as? ApiResult.Ok)?.let { Account.me = it.value }
+        }
         val refreshAll = { refreshPlants(); refreshAlerts() }
         val openPlant: (String) -> Unit = { id -> if (id.isNotBlank()) nav.navigate("plant/$id") }
 

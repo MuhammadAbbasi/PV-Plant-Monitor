@@ -9,6 +9,12 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class LogicTest {
+    @Test fun account_whatAPersonMayDo() {
+        val technician = com.example.pvmonitor.data.Me(role = "technician", perms = listOf("plan"))
+        assertEquals(listOf(true, false, false), listOf("plan", "alerts", "read").map(technician::can))
+        assertEquals(true, com.example.pvmonitor.data.Me().can("read")) // the shared login: an admin
+    }
+
     @Test fun plain_dropsPictograms() {
         assertEquals("TX1-INV07 PR low", plain("\uD83D\uDD34 TX1-INV07 \u26A0\uFE0F PR low"))
         assertEquals("Power 12 kW → 0 kW", plain("Power 12 kW → 0 kW")) // arrows and units stay

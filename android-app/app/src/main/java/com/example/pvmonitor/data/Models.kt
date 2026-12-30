@@ -98,7 +98,41 @@ data class PlannedAction(
     val on: Map<String, String> = emptyMap(),
     @SerialName("done_at") val doneAt: String? = null,
     @SerialName("created_at") val createdAt: String? = null,
+    /** User name of who does it, and their name as people know it. */
+    val assignee: String? = null,
+    @SerialName("assignee_name") val assigneeName: String? = null,
+    @SerialName("by_name") val byName: String? = null,
+    @SerialName("done_by") val doneBy: String? = null,
+    val comments: List<Comment> = emptyList(),
 )
+
+/** One entry of a task's thread; [photo] is the file name the server gave it. */
+@Serializable
+data class Comment(
+    val id: String = "", val by: String = "", val name: String = "", val at: String? = null,
+    val text: String = "", val photo: String? = null,
+)
+
+/** The signed-in person. The defaults are the shared login: an admin. */
+@Serializable
+data class Me(
+    val username: String = "", val name: String = "", val role: String = "admin",
+    val perms: List<String> = listOf("plan", "alerts", "read"),
+) {
+    val admin get() = role == "admin"
+
+    /** plan: create, assign and delete work; alerts: mark alerts; read: ask the plant for a reading. */
+    fun can(perm: String) = admin || perm in perms
+}
+
+@Serializable
+data class Person(
+    val username: String = "", val name: String = "", val role: String = "technician",
+    val perms: List<String> = emptyList(), val disabled: Boolean = false,
+)
+
+@Serializable
+data class People(val users: List<Person> = emptyList())
 
 @Serializable
 data class PlannedAlert(val id: String = "", val inverter: String? = null, val type: String = "", val message: String = "")
