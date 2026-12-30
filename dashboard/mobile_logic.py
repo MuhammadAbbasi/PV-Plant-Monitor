@@ -539,3 +539,44 @@ def planned_due(actions: list[dict], told: set[str], now: datetime | None = None
         if -REMIND_LATE_S <= (span[0] - now).total_seconds() <= REMIND_BEFORE_S:
             due.append(a)
     return due
+
+
+def string_slot_rows(payload: dict) -> list[tuple[str, str, list]]:
+    """[(5-minute slot 'YYYY-MM-DDTHH:MM', inverter, its string currents)] of one Logger4000 reading, for the
+    inverters that answered. One row per inverter and slot is kept, so a day is about 10 000 rows."""
+    ts = str(payload.get("timestamp") or "")
+    if len(ts) < 16 or not ts[14:16].isdigit():
+        return []
+    slot = ts[:14] + f"{int(ts[14:16]) // 5 * 5:02d}"
+    return [(slot, inv, r["a"]) for inv, r in keep_strings({}, payload).items()]
+
+
+def string_history(vcom: list, logged: list, reserve: set = frozenset()) -> dict:
+    """One inverter's strings through one day: {source, time, rows: [{label, reserve, a}]}.
+    vcom: (HH:MM, mppt, letter, is_reserve, amps); logged: (HH:MM, [amps of inputs 1A, 1B, 2A, ...]).
+    VCOM where it measured anything that day, else the Logger4000. Only the hours with current are kept."""
+    series: dict[tuple, dict[int, float]] = {}
+    spare = set(reserve)
+    if any(v[4] is not None for v in vcom):
+        source = "vcom"
+        for ora, mppt, letter, is_reserve, amps in vcom:
+            key, minute = (int(mppt), str(letter)), minute_of(ora)
+            series.setdefault(key, {})
+            if is_reserve:
+                spare.add(key)
+            if amps is not None and minute is not None:
+                series[key][minute // 5] = amps
+    else:
+        source = "logger" if logged else "none"
+        for ora, amps in logged:
+            minute = minute_of(ora)
+            for k, a in enumerate(amps or []):
+                series.setdefault((k // 2 + 1, "AB"[k % 2]), {})
+                if a is not None and minute is not None:
+                    series[(k // 2 + 1, "AB"[k % 2])][minute // 5] = a
+    live = sorted({s for values in series.values() for s, a in values.items() if a > 0})
+    slots = list(range(live[0], live[-1] + 1)) if live else []
+    return {"source": source if slots else "none", "time": [SLOT_TIMES[s] for s in slots],
+            "rows": [{"label": f"{m}{letter}", "reserve": (m, letter) in spare,
+                      "a": [None if values.get(s) is None else round(values[s], 2) for s in slots]}
+                     for (m, letter), values in sorted(series.items())] if slots else []}

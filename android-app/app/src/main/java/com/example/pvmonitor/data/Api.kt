@@ -138,10 +138,13 @@ class Api(private val session: Session) {
     /** [start] and [end] are plant time, 'YYYY-MM-DDTHH:MM'; [alertId] keeps that alert's words with the entry. */
     suspend fun addAction(
         title: String, detail: String, plant: String, start: String?, end: String?, alertId: String?, trackers: IntRange? = null,
+        kinds: List<String> = emptyList(), on: Map<String, String> = emptyMap(),
     ): ApiResult<PlannedActions> =
         call("api/mobile/actions", PlannedActions.serializer(), "title" to title, "detail" to detail, "plant" to plant,
             "start" to start, "end" to end, "alert" to alertId,
-            "tfrom" to trackers?.first?.toString(), "tto" to trackers?.last?.toString(), method = "POST", body = OnceOnly, http = freshClient)
+            "tfrom" to trackers?.first?.toString(), "tto" to trackers?.last?.toString(),
+            "kinds" to kinds.joinToString(",").ifEmpty { null }, "inverters" to on["inverters"], "strings" to on["strings"],
+            "panels" to on["panels"], method = "POST", body = OnceOnly, http = freshClient)
 
     /** [action]: done, reopen or delete. */
     suspend fun markAction(id: String, action: String): ApiResult<PlannedActions> =
@@ -173,6 +176,9 @@ class Api(private val session: Session) {
     /** Large: parsed off the main thread. */
     suspend fun trackerHistory(): ApiResult<TrackerHistory> =
         call("api/trackers/history", TrackerHistoryDto.serializer()).map(::historyOf)
+
+    suspend fun stringHistory(plant: String, inverter: String, date: String): ApiResult<StringHistory> =
+        call("api/mobile/strings/history", StringHistory.serializer(), "plant" to plant, "inverter" to inverter, "date" to date)
 
     suspend fun strings(plant: String, date: String): ApiResult<PlantStrings> =
         call("api/mobile/strings", PlantStringsDto.serializer(), "plant" to plant, "date" to date).map(::plantStringsOf)

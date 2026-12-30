@@ -352,6 +352,22 @@ def test_planned_trackers_and_reminders():
     assert due("2026-12-30T07:30") == ["a", "b"] and due("2026-12-30T07:30", ["a"]) == ["b"]
 
 
+def test_string_history():
+    from mobile_logic import string_history, string_slot_rows
+    payload = {"timestamp": "2026-12-30T10:07:31", "transformers": [
+        {"tx": "TX1", "inverters": [{"num": 1, "online": True, "a": [8.0, 0.0, 7.5]}, {"num": 2, "online": False, "a": [1.0]}]},
+        {"tx": "TX2", "error": "timeout", "inverters": [{"num": 1, "online": True, "a": [5.0]}]}]}
+    assert string_slot_rows(payload) == [("2026-12-30T10:05", "TX1-01", [8.0, 0.0, 7.5])] and string_slot_rows({}) == []
+    logged = [("09:55", [0.0, 0.0, 0.0]), ("10:00", [8.0, 0.0, 7.5]), ("10:10", [8.2, None, 7.0]), ("10:15", [0.0, 0.0, 0.0])]
+    h = string_history([("10:00", 1, "A", 0, None)], logged, {(1, "B")})          # VCOM measured nothing: the logger
+    assert h["source"] == "logger" and h["time"] == ["10:00", "10:05", "10:10"]     # only the hours with current
+    assert [(r["label"], r["reserve"], r["a"]) for r in h["rows"]] == [
+        ("1A", False, [8.0, None, 8.2]), ("1B", True, [0.0, None, None]), ("2A", False, [7.5, None, 7.0])]
+    v = string_history([("10:00", 2, "A", 0, 6.0), ("10:00", 1, "B", 1, 0.0), ("10:05", 2, "A", 0, 6.5)], logged)
+    assert v["source"] == "vcom" and [(r["label"], r["reserve"], r["a"]) for r in v["rows"]] == [("1B", True, [0.0, None]), ("2A", False, [6.0, 6.5])]
+    assert string_history([], [("02:00", [0.0, 0.0])]) == {"source": "none", "time": [], "rows": []}     # a night has no picture
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):

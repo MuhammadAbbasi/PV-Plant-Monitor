@@ -19,7 +19,7 @@ from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 
-from dashboard.mobile_logic import (SLOT_TIMES, TtlCache, alert_class, alert_key, day_slots, handled, inverter_totals, planned_trackers, tracker_stop, dedupe_alerts, heat_row, logger_source,
+from dashboard.mobile_logic import (SLOT_TIMES, TtlCache, alert_class, alert_key, day_slots, handled, inverter_totals, planned_trackers, string_history, tracker_stop, dedupe_alerts, heat_row, logger_source,
                                     keep_strings, merge_power, minute_of, newest_slot, normalize_alert, num, plant_state,
                                     power_limit_alerts, string_verdicts, to_iso, unless_missing)
 from plants import plant_name
@@ -32,6 +32,7 @@ LIVE_FILE = ROOT / "db" / "plant_live.json"                 # the Logger4000's l
 LIVE_LAST_FILE = ROOT / "db" / "plant_live_last.json"       # each inverter's newest reading that answered
 MAPPING_FILE = ROOT / "configuration" / "mppt_string_mapping.json"
 LIMIT_HISTORY_DB = ROOT / "db" / "power_limit_history.db"   # Logger4000 readings per inverter, about every 5 minutes
+STRING_HISTORY_DB = ROOT / "db" / "string_history.db"         # Logger4000 string currents, one row per inverter and 5 minutes
 ISO_ALARM_KOHM = 50                                         # the watchdog's insulation alarm threshold
 MARKS_FILE = ROOT / "db" / "alert_marks.json"                # what people did with an alert: shared by every phone
 MARK_KEEP_DAYS = 14
@@ -963,6 +964,45 @@ async def get_strings(plant: Optional[str] = None, date: Optional[str] = None):
 
 
 # ── /refetch (on-demand VCOM extraction) ─────────────────────────────────────
+def _string_history(pid: str, day: str, inverter: str) -> dict:
+    """Every string of one inverter through the day. Plant 1 only: VCOM gives Plant 2 no string currents."""
+    out = {"plant": pid, "date": day, "inverter": inverter}
+    if pid != "plant1":
+        return {**out, **string_history([], [])}
+
+    def vcom() -> list:
+        from db.db_manager import get_data_conn
+        return [tuple(r) for r in get_data_conn().execute(
+            "SELECT ora, mppt_number, input_letter, is_reserve, value FROM corrente_dc_stringhe "
+            "WHERE date = ? AND inverter_id = ?", (day, inverter)).fetchall()]
+
+    def logged() -> list:
+        if not STRING_HISTORY_DB.exists():
+            return []
+        conn = sqlite3.connect(STRING_HISTORY_DB, timeout=5)        # only ever read here
+        try:
+            return [(ts[11:16], json.loads(amps)) for ts, amps in conn.execute(
+                "SELECT ts, amps FROM logger_strings WHERE inverter_id = ? AND ts >= ? AND ts < ?", (inverter, day, day + "T99"))]
+        finally:
+            conn.close()
+
+    def reserve() -> set:
+        mapping = json.loads(MAPPING_FILE.read_text("utf-8")).get("col_to_info", {})
+        return {(int(v["mppt"]), "AB"[int(v["input_number"]) - 1]) for v in mapping.values()
+                if v.get("is_reserve") and v.get("inverter_id") == inverter}
+    return {**out, **string_history(_try("vcom string history", [], vcom), _try("logger string history", [], logged),
+                                    _try("reserve inputs", set(), reserve))}
+
+
+@router.get("/strings/history")
+async def get_string_history(plant: Optional[str] = None, inverter: Optional[str] = None, date: Optional[str] = None):
+    if not inverter or not re.fullmatch(r"[\w.\-]{1,20}", inverter):
+        raise HTTPException(status_code=400, detail="Unknown inverter")
+    pid, day = _plant_id(plant), _day(date).isoformat()
+    cache = PAST_CACHE if day < _today() else TODAY_CACHE
+    return _reply(await asyncio.to_thread(_cached, cache, ("string history", pid, day, inverter), _string_history, pid, day, inverter))
+
+
 def _planned() -> list[dict]:
     try:
         actions = json.loads(ACTIONS_FILE.read_text(encoding="utf-8"))
@@ -1014,10 +1054,15 @@ async def get_actions():
 @router.post("/actions")
 async def add_action(title: Optional[str] = None, detail: Optional[str] = None, plant: Optional[str] = None,
                      start: Optional[str] = None, end: Optional[str] = None, alert: Optional[str] = None,
-                     tfrom: Optional[int] = None, tto: Optional[int] = None):
+                     tfrom: Optional[int] = None, tto: Optional[int] = None, kinds: Optional[str] = None,
+                     inverters: Optional[str] = None, strings: Optional[str] = None, panels: Optional[str] = None):
     """Plan work, or keep an alert as something to do. start and end are plant time, 'YYYY-MM-DDTHH:MM'.
-    tfrom..tto: the tracker numbers the work is on; while it lasts they are not reported as stopped."""
-    title = (title or "").strip()[:120]
+    tfrom..tto: the tracker numbers the work is on; while it lasts they are not reported as stopped.
+    kinds: what is done, comma separated (cleaning, thermography, ...); inverters, strings, panels: what it is on,
+    as the person wrote it. Without a title the kinds are the title."""
+    kind_list = [k.strip()[:30] for k in (kinds or "").split(",") if k.strip()][:8]
+    on = {k: v.strip()[:200] for k, v in (("inverters", inverters), ("strings", strings), ("panels", panels)) if v and v.strip()}
+    title = ((title or "").strip() or ", ".join(kind_list))[:120]
     if not title:
         raise HTTPException(status_code=400, detail="A title is needed")
     start, end = _when(start), _when(end)

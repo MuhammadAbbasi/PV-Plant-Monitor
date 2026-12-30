@@ -92,6 +92,10 @@ data class PlannedAction(
     val alert: PlannedAlert? = null,
     /** First and last tracker number the work is on; while it lasts they are not reported as stopped. */
     val trackers: List<Int>? = null,
+    /** What is done: cleaning, thermography, ... */
+    val kinds: List<String> = emptyList(),
+    /** What it is on, as the person wrote it: inverters, strings, panels. */
+    val on: Map<String, String> = emptyMap(),
     @SerialName("done_at") val doneAt: String? = null,
     @SerialName("created_at") val createdAt: String? = null,
 )
@@ -355,6 +359,14 @@ private fun inputsOf(rows: List<JsonElement>) = rows
         )
     }
     .sortedWith(compareBy({ it.mppt }, { it.letter }))
+
+/** GET /api/mobile/strings/history: one inverter's strings through a day. [source]: vcom | logger | none. */
+@Serializable
+data class StringHistory(val source: String = "none", val time: List<String> = emptyList(), val rows: List<StringSeries> = emptyList())
+
+/** [label] is the input, "3A"; [a] has one current per entry of the history's time. */
+@Serializable
+data class StringSeries(val label: String = "", val reserve: Boolean = false, val a: List<Double?> = emptyList())
 
 /** GET /api/mobile/strings: every inverter's inputs at the newest reading. */
 @Serializable

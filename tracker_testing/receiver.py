@@ -348,6 +348,7 @@ def handle_plant_live(payload):
     tmp.write_text(json.dumps(payload, separators=(",", ":")), encoding="utf-8")
     tmp.replace(PLANT_LIVE_FILE)
     _keep_strings(payload)
+    _store_strings(payload)
     _store_logger_values(payload)
     try:
         _record_plant_power(payload)
@@ -371,6 +372,34 @@ def _keep_strings(payload):
         tmp.replace(PLANT_LIVE_LAST_FILE)
     except Exception as e:
         logging.warning(f"[PLANT LIVE] last string readings not kept: {e}")
+
+
+STRING_HISTORY_DB = ROOT_DIR / "db" / "string_history.db"
+STRING_KEEP_DAYS = 60
+
+
+def _store_strings(payload):
+    """String currents per inverter and 5 minutes -> db/string_history.db: the phone's string history on the days
+    VCOM has none. The newest reading of a slot replaces the earlier ones."""
+    try:
+        import sqlite3
+        from datetime import timedelta
+        from dashboard.mobile_logic import string_slot_rows
+        rows = [(slot, inv, json.dumps(amps, separators=(",", ":"))) for slot, inv, amps in string_slot_rows(payload)]
+        if not rows:
+            return
+        con = sqlite3.connect(STRING_HISTORY_DB, timeout=10)
+        try:
+            con.execute("CREATE TABLE IF NOT EXISTS logger_strings (ts TEXT NOT NULL, inverter_id TEXT NOT NULL, amps TEXT, "
+                        "PRIMARY KEY (ts, inverter_id))")
+            con.executemany("INSERT OR REPLACE INTO logger_strings VALUES (?,?,?)", rows)
+            con.execute("DELETE FROM logger_strings WHERE ts < ?",
+                        ((datetime.now() - timedelta(days=STRING_KEEP_DAYS)).isoformat(timespec="minutes"),))
+            con.commit()
+        finally:
+            con.close()
+    except Exception as e:
+        logging.warning(f"[PLANT LIVE] string history not stored: {e}")
 
 
 def _store_logger_values(payload):
