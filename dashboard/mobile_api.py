@@ -5,11 +5,13 @@ Missing values are null, never 0, and `state` is "ok" only for fresh data of tod
 A plant whose data cannot be read is answered as "nodata"; it never fails the whole response.
 """
 import asyncio
+import base64
 import json
 import logging
 import sqlite3
 import threading
 import re
+import shutil
 import uuid
 from collections import Counter
 from datetime import date as Date
@@ -18,11 +20,12 @@ from pathlib import Path
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
 
 from dashboard.mobile_logic import (SLOT_TIMES, TtlCache, alert_class, alert_key, day_slots, handled, inverter_totals, planned_trackers, string_history, tracker_stop, dedupe_alerts, heat_row, logger_source,
                                     keep_strings, merge_power, minute_of, newest_slot, normalize_alert, num, plant_state,
                                     power_limit_alerts, string_verdicts, to_iso, unless_missing)
+from dashboard import users
 from plants import plant_name
 
 logger = logging.getLogger(__name__)
@@ -38,6 +41,10 @@ ISO_ALARM_KOHM = 50                                         # the watchdog's ins
 MARKS_FILE = ROOT / "db" / "alert_marks.json"                # what people did with an alert: shared by every phone
 MARK_KEEP_DAYS = 14
 ACTIONS_FILE = ROOT / "db" / "planned_actions.json"          # work people planned themselves: shared by every phone
+PHOTO_DIR = ROOT / "db" / "action_photos"                    # one folder per action, JPEG files
+MAX_PHOTO = 3 * 1024 * 1024    # the app shrinks a photo to well under this
+MAX_PHOTOS = 30                # per action
+MAX_COMMENTS = 300
 ACTION_KEEP_DAYS = 365         # finished work stays a year: it is the record of what was done
 PLANT1_BUSY = ROOT / ".extraction_busy"         # written by vcom_monitor.py while it extracts
 REFETCH_ETA_S = {"plant1": 120, "plant2": 30}
@@ -59,6 +66,81 @@ async def _auth(request: Request) -> None:
 
 
 router = APIRouter(prefix="/api/mobile", tags=["mobile"], dependencies=[Depends(_auth)])
+
+
+# ── who is asking, and what they may do ──────────────────────────────────────
+def _login_name(request: Request) -> str:
+    header = request.headers.get("Authorization") or ""
+    try:
+        return base64.b64decode(header[6:]).decode("utf-8").split(":", 1)[0].strip().lower() if header.startswith("Basic ") else ""
+    except ValueError:
+        return ""
+
+
+def _who(request: Request) -> dict:
+    """The person behind a request that already passed _auth. Without an account of their own (the shared
+    login, the dashboard's cookie, the local network) it is a full admin, as before accounts existed."""
+    name = _login_name(request)
+    account = users.get(name) if users.USERNAME.fullmatch(name) else None
+    return account or {"username": name or "admin", "name": name or "Admin", "role": "admin", "perms": [], "disabled": False}
+
+
+def _can(user: dict, perm: str) -> bool:
+    return user["role"] == "admin" or perm in user["perms"]
+
+
+def _need(request: Request, perm: Optional[str] = None) -> dict:
+    """The person, or 403 when they lack `perm` (None: admins only)."""
+    user = _who(request)
+    if not (_can(user, perm) if perm else user["role"] == "admin"):
+        raise HTTPException(status_code=403, detail="Your account is not allowed to do this")
+    return user
+
+
+def _shared_login() -> str:
+    import os
+    from processor_watchdog_final import load_config
+    return str(load_config().get("DASHBOARD_USER") or os.environ.get("DASHBOARD_USER", "admin")).strip().lower()
+
+
+@router.get("/me")
+async def me(request: Request):
+    user = _who(request)
+    admin = user["role"] == "admin"
+    return _reply({**user, "perms": list(users.PERMS) if admin else user["perms"]})
+
+
+@router.get("/users")
+async def list_users(request: Request):
+    """Admins: every account. With 'plan': the names work can be assigned to."""
+    user = _need(request, "plan")
+    everyone = await asyncio.to_thread(users.listing)
+    if user["role"] != "admin":
+        everyone = [{"username": u["username"], "name": u["name"]} for u in everyone if not u["disabled"]]
+    return _reply({"users": everyone})
+
+
+@router.post("/users")
+async def save_user(request: Request):
+    """Admins only. JSON: username, and any of name, password, role, perms, disabled. A new account needs a password."""
+    _need(request)
+    try:
+        body = await request.json()
+    except Exception:
+        body = None
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail="Nothing to save")
+    username = str(body.get("username") or "").strip().lower()
+    if username == _shared_login():
+        raise HTTPException(status_code=400, detail="That name is the shared login")
+    text = lambda key: body[key] if isinstance(body.get(key), str) else None
+    try:
+        await asyncio.to_thread(users.save, username, text("name"), text("password"), text("role"),
+                                body["perms"] if isinstance(body.get("perms"), list) else None,
+                                body["disabled"] if isinstance(body.get("disabled"), bool) else None)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return _reply({"users": await asyncio.to_thread(users.listing)})
 
 
 # ── helpers ──────────────────────────────────────────────────────────────────
@@ -414,9 +496,10 @@ def _mark(plant: str, ids: list[str], do: str, hours: Optional[float]) -> dict:
 
 
 @router.post("/alerts/mark")
-async def mark_alerts(plant: Optional[str] = None, ids: Optional[str] = None, do: Optional[str] = None,
+async def mark_alerts(request: Request, plant: Optional[str] = None, ids: Optional[str] = None, do: Optional[str] = None,
                       hours: Optional[float] = None):
     """do: done | read | later (with hours, up to a week) | reopen. ids: alert ids of that plant, comma separated."""
+    _need(request, "alerts")
     listed = [i for i in (ids or "").split(",") if i][:200]
     if do not in MARK_DO or not listed or (do == "later" and not (hours and 0 < hours <= 168)):
         raise HTTPException(status_code=400, detail="Unknown action")
@@ -1036,31 +1119,75 @@ def _change_planned(change) -> dict:
 
 
 def _add_planned(title: str, detail: str, plant: str, start: Optional[str], end: Optional[str], alert_id: Optional[str],
-                 trackers: Optional[list[int]] = None, kinds: Optional[list[str]] = None, on: Optional[dict] = None) -> dict:
+                 trackers: Optional[list[int]] = None, kinds: Optional[list[str]] = None, on: Optional[dict] = None,
+                 by: Optional[dict] = None, assignee: Optional[dict] = None) -> dict:
     alert = None
     if alert_id:                        # the alert's own words are copied: the entry outlives the alert
         active = _cached(LIVE_CACHE, ("alerts", plant), _all_alerts, [plant])["active"]
         alert = next(({k: a[k] for k in ("origin", "id", "inverter", "type", "trip_time", "message")}
                       for a in active if a["id"] == alert_id), None)
     entry = {"id": uuid.uuid4().hex[:12], "title": title, "detail": detail, "plant": plant, "start": start, "end": end,
-             "alert": alert, "trackers": trackers, "kinds": kinds or [], "on": on or {}, "done_at": None}
-    return _change_planned(lambda actions, now: actions.append({**entry, "created_at": now}))
+             "alert": alert, "trackers": trackers, "kinds": kinds or [], "on": on or {}, "done_at": None,
+             "by": (by or {}).get("username"), "by_name": (by or {}).get("name"),
+             "assignee": (assignee or {}).get("username"), "assignee_name": (assignee or {}).get("name"), "comments": []}
+    saved = _change_planned(lambda actions, now: actions.append({**entry, "created_at": now}))
+    _tell(entry, by or {}, "assigned")
+    return saved
+
+
+def _seen(body: dict, user: dict) -> dict:
+    """Without 'plan' a person gets the work assigned to them, nothing else."""
+    if _can(user, "plan"):
+        return body
+    return {**body, "actions": [a for a in body["actions"] if a.get("assignee") == user["username"]]}
+
+
+def _action_for(action_id: Optional[str], user: dict) -> dict:
+    """That action when this person may see it; 404 otherwise (also for one that is someone else's)."""
+    found = next((a for a in _seen({"actions": _planned()}, user)["actions"] if a.get("id") == action_id), None)
+    if not found:
+        raise HTTPException(status_code=404, detail="No such work")
+    return found
+
+
+def _assignee(username: Optional[str]) -> Optional[dict]:
+    if not username:
+        return None
+    account = users.get(username.strip().lower())
+    if not account or account["disabled"]:
+        raise HTTPException(status_code=400, detail="No such person")
+    return account
+
+
+def _tell(action: dict, by: dict, what: str, text: str = "") -> None:
+    """Push to the people of this work other than the one who acted: the assignee, and whoever planned it."""
+    words = {"assigned": "Assigned to you", "comment": f"{by.get('name')}: {text}", "photo": f"{by.get('name')} added a photo",
+             "done": f"Done by {by.get('name')}", "reopen": f"Reopened by {by.get('name')}"}[what]
+    people = {action.get("assignee")} if what == "assigned" else {action.get("assignee"), action.get("by")}
+
+    def send() -> None:
+        import push
+        for person in people - {None, by.get("username")}:
+            push.notify_user(person, str(action.get("plant") or ""), f"task-{action.get('id')}", str(action.get("title") or "Work"), words)
+    threading.Thread(target=send, daemon=True).start()
 
 
 @router.get("/actions")
-async def get_actions():
-    return _reply({"actions": await asyncio.to_thread(_planned)})
+async def get_actions(request: Request):
+    return _reply(_seen({"actions": await asyncio.to_thread(_planned)}, _who(request)))
 
 
 @router.post("/actions")
-async def add_action(title: Optional[str] = None, detail: Optional[str] = None, plant: Optional[str] = None,
+async def add_action(request: Request, assignee: Optional[str] = None, title: Optional[str] = None, detail: Optional[str] = None, plant: Optional[str] = None,
                      start: Optional[str] = None, end: Optional[str] = None, alert: Optional[str] = None,
                      tfrom: Optional[int] = None, tto: Optional[int] = None, kinds: Optional[str] = None,
                      inverters: Optional[str] = None, strings: Optional[str] = None, panels: Optional[str] = None):
     """Plan work, or keep an alert as something to do. start and end are plant time, 'YYYY-MM-DDTHH:MM'.
     tfrom..tto: the tracker numbers the work is on; while it lasts they are not reported as stopped.
     kinds: what is done, comma separated (cleaning, thermography, ...); inverters, strings, panels: what it is on,
-    as the person wrote it. Without a title the kinds are the title."""
+    as the person wrote it. Without a title the kinds are the title. assignee: the user name of who does it."""
+    user = _need(request, "plan")
+    person = _assignee(assignee)
     kind_list = [k.strip()[:30] for k in (kinds or "").split(",") if k.strip()][:8]
     on = {k: v.strip()[:200] for k, v in (("inverters", inverters), ("strings", strings), ("panels", panels)) if v and v.strip()}
     title = ((title or "").strip() or ", ".join(kind_list))[:120]
@@ -1075,22 +1202,104 @@ async def add_action(title: Optional[str] = None, detail: Optional[str] = None, 
         if not 1 <= trackers[0] <= trackers[1] <= 9999:
             raise HTTPException(status_code=400, detail="Tracker numbers not understood")
     return _reply(await asyncio.to_thread(_add_planned, title, (detail or "").strip()[:1000], _plant_id(plant), start, end, alert, trackers,
-                                          kind_list, on))
+                                          kind_list, on, user, person))
 
 
 @router.post("/actions/mark")
-async def mark_action(id: Optional[str] = None, do: Optional[str] = None):
-    """do: done | reopen | delete."""
+async def mark_action(request: Request, id: Optional[str] = None, do: Optional[str] = None):
+    """do: done | reopen | delete. Deleting needs 'plan'; the assignee can finish and reopen their own work."""
     if do not in ("done", "reopen", "delete") or not id:
         raise HTTPException(status_code=400, detail="Unknown action")
+    user = _need(request, "plan") if do == "delete" else _who(request)
+    action = _action_for(id, user)
 
     def change(actions: list, now: str) -> None:
         for a in [a for a in actions if a.get("id") == id]:
             if do == "delete":
                 actions.remove(a)
+                shutil.rmtree(PHOTO_DIR / id, ignore_errors=True)
             else:
-                a["done_at"] = now if do == "done" else None
-    return _reply(await asyncio.to_thread(_change_planned, change))
+                a["done_at"], a["done_by"] = (now, user["name"]) if do == "done" else (None, None)
+    saved = await asyncio.to_thread(_change_planned, change)
+    if do != "delete":
+        _tell(action, user, do)
+    return _reply(_seen(saved, user))
+
+
+@router.post("/actions/assign")
+async def assign_action(request: Request, id: Optional[str] = None, user: Optional[str] = None):
+    """user: the user name of who does it; empty takes the work back from whoever had it."""
+    me_ = _need(request, "plan")
+    person = _assignee(user)
+    action = _action_for(id, me_)
+
+    def change(actions: list, now: str) -> None:
+        for a in [a for a in actions if a.get("id") == id]:
+            a["assignee"], a["assignee_name"] = (person["username"], person["name"]) if person else (None, None)
+    saved = await asyncio.to_thread(_change_planned, change)
+    if person and person["username"] != action.get("assignee"):
+        _tell({**action, "assignee": person["username"]}, me_, "assigned")
+    return _reply(saved)
+
+
+def _comment(action_id: str, user: dict, text: str, photo: Optional[str] = None) -> dict:
+    def change(actions: list, now: str) -> None:
+        for a in [a for a in actions if a.get("id") == action_id]:
+            a.setdefault("comments", []).append({"id": uuid.uuid4().hex[:12], "by": user["username"], "name": user["name"],
+                                                 "at": now, "text": text, "photo": photo})
+    return _change_planned(change)
+
+
+@router.post("/actions/comment")
+async def comment_action(request: Request, id: Optional[str] = None):
+    """JSON: text. Anyone who can see the work can write on it."""
+    user = _who(request)
+    action = _action_for(id, user)
+    try:
+        text = str((await request.json()).get("text") or "").strip()[:1000]
+    except Exception:
+        text = ""
+    if not text or len(action.get("comments") or []) >= MAX_COMMENTS:
+        raise HTTPException(status_code=400, detail="Nothing to add" if not text else "This work has too many comments")
+    saved = await asyncio.to_thread(_comment, id, user, text)
+    _tell(action, user, "comment", text[:120])
+    return _reply(_seen(saved, user))
+
+
+PHOTO_NAME = re.compile(r"[0-9a-f]{12}\.jpg")
+
+
+@router.post("/actions/photo")
+async def add_photo(request: Request, id: Optional[str] = None, text: Optional[str] = None):
+    """The body is one JPEG; it becomes a comment with a photo. text: a caption."""
+    user = _who(request)
+    action = _action_for(id, user)
+    if int(request.headers.get("content-length") or 0) > MAX_PHOTO:
+        raise HTTPException(status_code=413, detail="The photo is too large")
+    data = await request.body()
+    if len(data) > MAX_PHOTO or not data.startswith(b"\xff\xd8\xff"):
+        raise HTTPException(status_code=400, detail="Not a JPEG photo")
+    if sum(1 for c in action.get("comments") or [] if c.get("photo")) >= MAX_PHOTOS:
+        raise HTTPException(status_code=400, detail="This work has too many photos")
+    name = uuid.uuid4().hex[:12] + ".jpg"
+
+    def store() -> dict:
+        folder = PHOTO_DIR / action["id"]
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / name).write_bytes(data)
+        return _comment(action["id"], user, (text or "").strip()[:1000], name)
+    saved = await asyncio.to_thread(store)
+    _tell(action, user, "photo")
+    return _reply(_seen(saved, user))
+
+
+@router.get("/actions/photo")
+async def get_photo(request: Request, id: Optional[str] = None, name: Optional[str] = None):
+    action = _action_for(id, _who(request))
+    path = PHOTO_DIR / action["id"] / (name or "")
+    if not PHOTO_NAME.fullmatch(name or "") or not path.is_file():
+        raise HTTPException(status_code=404, detail="No such photo")
+    return FileResponse(path, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=31536000"})
 
 
 def _trackers() -> list[dict]:
@@ -1123,6 +1332,7 @@ async def get_trackers():
 @router.post("/refetch")
 async def start_refetch(request: Request, plant: Optional[str] = None):
     """Runs the web dashboard's own trigger routes. Both answer 400 when an extraction is already running."""
+    _need(request, "read")
     pid = _plant_id(plant)
     try:
         if pid == "plant1":
@@ -1194,8 +1404,9 @@ async def get_reads():
 
 
 @router.post("/read")
-async def start_read(source: Optional[str] = None):
+async def start_read(request: Request, source: Optional[str] = None):
     """Only the two 'read now' commands: the correction commands stay on the web dashboard."""
+    _need(request, "read")
     if source not in READS:
         raise HTTPException(status_code=400, detail="Unknown source")
     from db import remote_commands
@@ -1257,7 +1468,10 @@ async def _device(request: Request, action: str) -> JSONResponse:
 
     def run() -> None:
         import push
-        getattr(push, action)(token.strip())
+        if action == "register_device":
+            push.register_device(token.strip(), _login_name(request) or None)
+        else:
+            getattr(push, action)(token.strip())
 
     try:
         await asyncio.to_thread(run)

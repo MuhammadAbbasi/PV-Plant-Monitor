@@ -158,6 +158,9 @@ def _client_key(request: Request) -> str:
     return client_key(request.headers.get("cf-connecting-ip") or (request.client.host if request.client else ""))
 
 
+APP_STATUS_ROUTES = ("/api/link_status", "/api/vcom/status", "/api/power_limit")
+
+
 def is_authenticated(request: Request) -> bool:
     """Check if request is authenticated via local network bypass, session cookie, or Basic Auth."""
     if is_local_client(request):
@@ -180,6 +183,15 @@ def is_authenticated(request: Request) -> bool:
             expected_pass = cfg.get("DASHBOARD_PASS") or os.environ.get("DASHBOARD_PASS", "")
             if secrets.compare_digest(username.encode(), expected_user.encode()) \
                     and secrets.compare_digest(password.encode(), expected_pass.encode()):
+                login_limiter.ok(client)
+                return True
+            # A person's own app account. A technician's opens the app's routes only (they check what
+            # that person may do) and the three status pages the app reads, never the dashboard's own API.
+            from dashboard import users
+            account = users.check(username, password)
+            path = request.url.path
+            if account and (account["role"] == "admin" or path.startswith("/api/mobile/")
+                            or (request.method == "GET" and path in APP_STATUS_ROUTES)):
                 login_limiter.ok(client)
                 return True
         except Exception:

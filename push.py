@@ -57,6 +57,10 @@ def _db() -> sqlite3.Connection:
     con.execute("CREATE TABLE IF NOT EXISTS announced(plant TEXT, alert_id TEXT, kind TEXT, at REAL,"
                 " PRIMARY KEY(plant, alert_id, kind))")
     con.execute("CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT)")
+    try:
+        con.execute("ALTER TABLE devices ADD COLUMN user TEXT")     # whose phone: for messages meant for one person
+    except sqlite3.OperationalError:
+        pass                                                        # already there
     return con
 
 
@@ -73,9 +77,24 @@ def _announce(plant: str, kind: str, ids: list[str], now: float) -> None:
         con.execute("DELETE FROM announced WHERE at < ?", (now - 7 * 86400,))
 
 
-def register_device(token: str) -> None:
+def register_device(token: str, user: str | None = None) -> None:
     with closing(_db()) as con, con:
-        con.execute("INSERT OR REPLACE INTO devices VALUES (?, ?)", (token, time.time()))
+        con.execute("INSERT OR REPLACE INTO devices(token, added_at, user) VALUES (?, ?, ?)", (token, time.time(), user))
+
+
+def notify_user(user: str, plant: str, alert_id: str, title: str, body: str) -> None:
+    """One message to that person's phones (a task assigned, a comment on it). Never raises; not retried."""
+    try:
+        with closing(_db()) as con:
+            tokens = [row[0] for row in con.execute("SELECT token FROM devices WHERE user = ? ORDER BY token", (user,))]
+        if tokens:
+            for token in _send(tokens, _message("task", plant, "planned", alert_id, title, body)):
+                unregister_device(token)
+    except DeliveryFailed as e:
+        for token in e.dead:
+            unregister_device(token)
+    except Exception as e:      # type only: an exception text could quote the key file
+        logger.warning("[PUSH] task message failed: %s", type(e).__name__)
 
 
 def unregister_device(token: str) -> None:

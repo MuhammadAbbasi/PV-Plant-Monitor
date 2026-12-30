@@ -266,3 +266,6 @@ db/plant2_bot_state.json
 # Firebase config and server key (never commit)
 configuration/firebase/
 android-app/release/
+
+# photos people attach to planned work in the app
+db/action_photos/

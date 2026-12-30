@@ -23,6 +23,9 @@ class HTTPException(Exception):
         self.status_code, self.detail = status_code, detail
 
 
+ADMIN = SimpleNamespace(headers={})          # no login name: the shared login, a full admin
+
+
 class Router:
     def __init__(self, **kw):
         self.kw = kw
@@ -41,7 +44,7 @@ class Frame(dict):
 
 
 module("fastapi", APIRouter=Router, Depends=lambda f: f, HTTPException=HTTPException, Request=object)
-module("fastapi.responses", JSONResponse=lambda body, headers=None: json.loads(json.dumps(body, allow_nan=False)))
+module("fastapi.responses", FileResponse=lambda path, **kw: Path(path).read_bytes(), JSONResponse=lambda body, headers=None: json.loads(json.dumps(body, allow_nan=False)))
 DB = module("db.db_manager")
 FILL = module("db.logger_fill", FILL_TAG="Logger4000")
 module("db", db_manager=DB, logger_fill=FILL)
@@ -210,6 +213,66 @@ def test_planned_actions():
             api._when("tomorrow morning"); raise AssertionError("accepted")
         except api.HTTPException as e:
             assert e.status_code == 400
+
+
+def test_people_and_their_work():
+    import base64
+    from dashboard import users
+
+    class Req:
+        def __init__(self, name, body=None, data=b""):
+            self.headers = {"Authorization": "Basic " + base64.b64encode(f"{name}:x".encode()).decode()} if name else {}
+            self._body, self._data = body, data
+        async def json(self): return self._body
+        async def body(self): return self._data
+    run = lambda call: asyncio.run(call)
+    def refused(call, code):
+        try:
+            run(call)
+        except api.HTTPException as e:
+            return e.status_code == code
+        return False
+
+    with tempfile.TemporaryDirectory() as tmp:
+        setup(plant1())
+        api.ACTIONS_FILE, api.PHOTO_DIR, users.DB = Path(tmp) / "actions.json", Path(tmp) / "photos", Path(tmp) / "users.db"
+        told = []
+        api._tell = lambda action, by, what, text="": told.append((action.get("assignee"), by["username"], what))
+        api._shared_login = lambda: "boss"
+        boss, anna, luca = Req("boss"), Req("anna"), Req("luca")
+        assert run(api.me(boss))["role"] == "admin" and run(api.me(Req("")))["perms"] == list(users.PERMS)   # shared login, LAN
+        assert refused(api.save_user(Req("boss", {"username": "boss", "password": "12345678"})), 400)
+        assert refused(api.save_user(Req("boss", {"username": "anna", "password": "short"})), 400)
+        run(api.save_user(Req("boss", {"username": "anna", "name": "Anna B", "password": "12345678"})))
+        run(api.save_user(Req("boss", {"username": "luca", "password": "12345678", "perms": ["plan", "nonsense"]})))
+        assert users.check("anna", "12345678")["role"] == "technician" and users.check("anna", "1234567x") is None
+        assert users.check("nobody", "12345678") is None and run(api.me(luca))["perms"] == ["plan"]
+        assert refused(api.save_user(Req("anna", {"username": "anna", "role": "admin"})), 403)                 # no self-promotion
+        assert refused(api.list_users(anna), 403) and "role" not in run(api.list_users(luca))["users"][0]
+
+        # anna only looks and works on what is hers
+        assert refused(api.add_action(anna, title="Mine"), 403) and refused(api.mark_alerts(anna, "plant1", "G", "done"), 403)
+        assert refused(api.start_read(anna, "tracker"), 403) and refused(api.start_refetch(anna, "plant1"), 403)
+        one = run(api.add_action(luca, assignee="anna", title="Clean TX1", plant="plant1"))["actions"][0]
+        two = run(api.add_action(boss, title="Not hers", plant="plant1"))["actions"][1]
+        assert one["assignee_name"] == "Anna B" and one["by"] == "luca" and told == [("anna", "luca", "assigned"), (None, "boss", "assigned")]
+        assert [a["title"] for a in run(api.get_actions(anna))["actions"]] == ["Clean TX1"] and len(run(api.get_actions(boss))["actions"]) == 2
+        assert refused(api.mark_action(anna, two["id"], "done"), 404) and refused(api.mark_action(anna, one["id"], "delete"), 403)
+        assert refused(api.comment_action(Req("anna", {"text": "hi"}), two["id"]), 404)
+        assert run(api.comment_action(Req("anna", {"text": " on site "}), one["id"]))["actions"][0]["comments"][0]["text"] == "on site"
+        assert refused(api.add_photo(Req("anna", data=b"GIF89a"), one["id"]), 400)
+        shot = run(api.add_photo(Req("anna", data=b"\xff\xd8\xff\xe0jpeg"), one["id"], "before"))["actions"][0]["comments"][1]
+        assert shot["text"] == "before" and run(api.get_photo(boss, one["id"], shot["photo"])) == b"\xff\xd8\xff\xe0jpeg"
+        assert refused(api.get_photo(boss, two["id"], shot["photo"]), 404) and refused(api.get_photo(boss, one["id"], "../users.db"), 404)
+        assert run(api.mark_action(anna, one["id"], "done"))["actions"][0]["done_by"] == "Anna B"
+
+        # taking the work away, switching the account off, deleting
+        assert refused(api.assign_action(anna, one["id"], "anna"), 403) and refused(api.assign_action(boss, one["id"], "ghost"), 400)
+        assert run(api.assign_action(boss, one["id"], ""))["actions"][0]["assignee"] is None and run(api.get_actions(anna))["actions"] == []
+        run(api.save_user(Req("boss", {"username": "anna", "disabled": True})))
+        assert users.check("anna", "12345678") is None and refused(api.assign_action(boss, one["id"], "anna"), 400)
+        run(api.mark_action(boss, one["id"], "delete"))
+        assert not (api.PHOTO_DIR / one["id"]).exists() and len(api._planned()) == 1
 
 
 def test_plant_poa_from_the_table_when_the_snapshot_has_none():
@@ -557,21 +620,21 @@ def test_refetch():
                 "Irraggiamento": {"status": "error", "timestamp": "2098-01-01T00:00:00"}} if d == TODAY else {}
             for pid, eta in (("plant1", 120), ("plant2", 30)):
                 answer[0] = 200
-                r = run(api.start_refetch("req", pid))
+                r = run(api.start_refetch(ADMIN, pid))
                 assert (r["started"], r["busy"], r["eta_s"]) == (True, False, eta)
                 answer[0] = 400
-                r = run(api.start_refetch("req", pid))
+                r = run(api.start_refetch(ADMIN, pid))
                 assert (r["started"], r["busy"], r["eta_s"]) == (False, True, eta)
                 assert run(api.get_refetch(pid))["is_extracting"] is False
                 flag.touch()
                 r = run(api.get_refetch(pid))
                 assert r["is_extracting"] is True and r["last_sync"] == NOW.isoformat(timespec="seconds")
                 flag.unlink()
-            assert calls == ["plant1"] * 2 + [("plant2", "req", None)] * 2
-            fails(400, lambda: run(api.start_refetch("req")))
+            assert calls == ["plant1"] * 2 + [("plant2", ADMIN, None)] * 2
+            fails(400, lambda: run(api.start_refetch(ADMIN)))
             fails(400, lambda: run(api.get_refetch("nope")))
             del app.trigger_extraction
-            fails(503, lambda: run(api.start_refetch("req", "plant1")))
+            fails(503, lambda: run(api.start_refetch(ADMIN, "plant1")))
             setup()
             assert run(api.get_refetch("plant1"))["last_sync"] is None
         finally:
@@ -707,9 +770,9 @@ def test_devices():
         async def read():
             if body is None: raise ValueError
             return body
-        return SimpleNamespace(json=read)
+        return SimpleNamespace(json=read, headers={})
     seen = []
-    PUSH.register_device, PUSH.unregister_device = seen.append, seen.append
+    PUSH.register_device, PUSH.unregister_device = (lambda token, user=None: seen.append(token)), seen.append
     assert asyncio.run(api.add_device(request({"token": "abc"})))["ok"] is True
     assert asyncio.run(api.remove_device(request({"token": "abc"})))["ok"] is True and seen == ["abc", "abc"]
     for bad in (None, [], {}, {"token": " "}, {"token": 5}, {"token": "x" * 4097}):
@@ -735,13 +798,13 @@ def test_reads():
     state["agent"]["received"] = (NOW - timedelta(minutes=5)).isoformat(timespec="seconds")
     assert run(api.get_reads())["agent_online"] is False
     state["agent"] = {"status": "unknown"}
-    assert run(api.start_read("tracker"))["agent_online"] is False and sent == [("tracker_read_now", {}, "app")]
+    assert run(api.start_read(ADMIN, "tracker"))["agent_online"] is False and sent == [("tracker_read_now", {}, "app")]
     fault[0] = ValueError("already running")
-    assert run(api.start_read("logger"))["logger"]["status"] == "running"
+    assert run(api.start_read(ADMIN, "logger"))["logger"]["status"] == "running"
     fault[0] = FileNotFoundError("no key")
-    fails(503, lambda: run(api.start_read("logger")))
+    fails(503, lambda: run(api.start_read(ADMIN, "logger")))
     for bad in (None, "vcom", "tracker_resend"):
-        fails(400, lambda: run(api.start_read(bad)))
+        fails(400, lambda: run(api.start_read(ADMIN, bad)))
 
 
 if __name__ == "__main__":
