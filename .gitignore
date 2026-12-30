@@ -271,3 +271,4 @@ android-app/release/
 db/action_photos/
 db/contract_*.json
 db/report_template_*.docx
+pylibs/

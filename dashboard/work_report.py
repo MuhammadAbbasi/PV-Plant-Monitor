@@ -4,8 +4,12 @@ It starts from db/report_template_<plant>.docx when that exists (a copy of an of
 specifications are kept, its own data table is dropped) and from an empty document otherwise. Needs python-docx.
 """
 import io
+import sys
 from datetime import datetime
 from pathlib import Path
+
+# python-docx and lxml sit in pylibs/ for a machine whose Python does not have them (site-packages wins when it does)
+sys.path.append(str(Path(__file__).resolve().parent.parent / "pylibs"))
 
 MONTHS = ("gennaio", "febbraio", "marzo", "aprile", "maggio", "giugno", "luglio", "agosto", "settembre", "ottobre",
           "novembre", "dicembre")
