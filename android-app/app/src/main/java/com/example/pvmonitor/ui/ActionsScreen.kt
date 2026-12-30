@@ -39,6 +39,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -47,6 +48,8 @@ import com.example.pvmonitor.data.Alert
 import com.example.pvmonitor.data.AlertsResponse
 import com.example.pvmonitor.data.Api
 import com.example.pvmonitor.data.ApiResult
+import com.example.pvmonitor.data.Contract
+import com.example.pvmonitor.data.ContractTask
 import com.example.pvmonitor.data.Person
 import com.example.pvmonitor.data.PlannedAction
 import com.example.pvmonitor.data.PlannedActions
@@ -102,8 +105,17 @@ fun ActionsScreen(alerts: Loaded<AlertsResponse>, api: Api, plants: List<String>
     var planned by remember { mutableStateOf<List<PlannedAction>?>(null) }
     var planFailed by remember { mutableStateOf(false) }
     var planFor by remember { mutableStateOf<List<Alert>?>(null) }   // empty: work of one's own
-    var past by rememberSaveable { mutableStateOf(false) }
+    var tab by rememberSaveable { mutableStateOf(0) }                 // 0 current, 1 past, 2 contract
+    var contracts by remember { mutableStateOf(emptyMap<String, Contract>()) }
+    var contractPlant by rememberSaveable { mutableStateOf<String?>(null) }
+    var picked by rememberSaveable { mutableStateOf(setOf<String>()) }   // contract tasks chosen for a visit
+    var allTasks by rememberSaveable { mutableStateOf(false) }
+    var planTasks by remember { mutableStateOf(emptyList<ContractTask>()) }
     LaunchedEffect(alerts.value) { (api.actions() as? ApiResult.Ok)?.let { planned = it.value.actions } }
+    // Reloaded with the planned work: closing work moves the due dates.
+    LaunchedEffect(plants, planned) {
+        contracts = plants.mapNotNull { p -> (api.contract(p) as? ApiResult.Ok)?.value?.takeIf { it.tasks.isNotEmpty() }?.let { p to it } }.toMap()
+    }
     val me = Account.me
     var people by remember { mutableStateOf(emptyList<Person>()) }      // who work can be given to
     LaunchedEffect(me.can("plan")) {
@@ -118,9 +130,11 @@ fun ActionsScreen(alerts: Loaded<AlertsResponse>, api: Api, plants: List<String>
         }
     }
     planFor?.let { about ->
-        PlanDialog(api, plants, about, onDismiss = { planFor = null }) {
+        PlanDialog(api, plants, about, planTasks, contractPlant, onDismiss = { planFor = null; planTasks = emptyList() }) {
             planned = it
             planFor = null
+            if (planTasks.isNotEmpty()) { picked = emptySet(); tab = 0 }
+            planTasks = emptyList()
             if (about.isNotEmpty()) onRefresh()
         }
     }
@@ -133,15 +147,46 @@ fun ActionsScreen(alerts: Loaded<AlertsResponse>, api: Api, plants: List<String>
         val (work, finished) = sortPlanned(planned.orEmpty()).partition { it.doneAt == null }
         val done = finished.size + handled.size
         // Past appears with the first finished entry: the record of what was done, newest first.
-        if (done > 0) item(key = "tabs") {
+        val contract = contracts[contractPlant] ?: contracts.values.firstOrNull()
+        val tabs = listOfNotNull(0 to "Current", (1 to "Past · $done").takeIf { done > 0 },
+            contract?.let { c -> 2 to "Contract" + c.tasks.count { it.state == "late" }.let { if (it > 0) " · $it late" else "" } })
+        val shown = tab.takeIf { t -> tabs.any { it.first == t } } ?: 0
+        if (tabs.size > 1) item(key = "tabs") {
             SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                listOf("Current", "Past · $done").forEachIndexed { i, label ->
-                    SegmentedButton(selected = past == (i == 1), onClick = { past = i == 1 }, shape = SegmentedButtonDefaults.itemShape(i, 2)) { Text(label) }
+                tabs.forEachIndexed { i, (value, label) ->
+                    SegmentedButton(selected = shown == value, onClick = { tab = value }, shape = SegmentedButtonDefaults.itemShape(i, tabs.size)) { Text(label) }
                 }
             }
         }
-        if (past && done > 0) {
-            for (w in finished.sortedByDescending { it.doneAt }) item(key = "w" + w.id) { PlannedRow(w, false, api, people, act) }
+        fun tasksOf(plant: String) = contracts[plant]?.tasks.orEmpty().associateBy { it.id }
+        if (shown == 2 && contract != null) {
+            item(key = "contract-top") {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (contracts.size > 1) for (p in contracts.keys) {
+                            FilterChip(selected = contract.plant == p, onClick = { contractPlant = p; picked = emptySet() }, label = { Text(plantName(p)) })
+                        }
+                        FilterChip(selected = !allTasks, onClick = { allTasks = false }, label = { Text("Due") })
+                        FilterChip(selected = allTasks, onClick = { allTasks = true }, label = { Text("All ${contract.tasks.size}") })
+                    }
+                    if (me.can("plan")) Row(verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(onClick = { picked = picked + contract.everyVisit }) { Text("Add the every-visit tasks") }
+                        if (picked.isNotEmpty()) TextButton(onClick = { picked = emptySet() }) { Text("Clear") }
+                        Box(Modifier.weight(1f))
+                        TextButton(enabled = picked.isNotEmpty(), onClick = {
+                            contractPlant = contract.plant
+                            planTasks = contract.tasks.filter { it.id in picked }
+                            planFor = emptyList()
+                        }) { Text("Plan ${picked.size}") }
+                    }
+                }
+            }
+            if (!allTasks && contract.tasks.none { it.state in DUE }) item { EmptyState("Nothing is due in the next 14 days", good = true) }
+            contractItems(contract, picked, allTasks) { id -> if (me.can("plan")) picked = if (id in picked) picked - id else picked + id }
+            return@ScreenList
+        }
+        if (shown == 1) {
+            for (w in finished.sortedByDescending { it.doneAt }) item(key = "w" + w.id) { PlannedRow(w, false, api, people, tasksOf(w.plant), act) }
             for (g in groupAlerts(handled)) item(key = identity(g.first()) + "handled") {
                 AlertRow(g, "Open plant", actions = {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -182,7 +227,7 @@ fun ActionsScreen(alerts: Loaded<AlertsResponse>, api: Api, plants: List<String>
             )
         }
         for (w in work) item(key = "w" + w.id) {
-            PlannedRow(w, w.alert != null && active != null && active.none { it.plant == w.plant && it.id == w.alert.id }, api, people, act)
+            PlannedRow(w, w.alert != null && active != null && active.none { it.plant == w.plant && it.id == w.alert.id }, api, people, tasksOf(w.plant), act)
         }
         alertSection("plan", "To schedule")
         if (active == null) item { NoValueYet(alerts.error) }
@@ -210,6 +255,8 @@ private fun MarkButtons(group: List<Alert>, mark: (List<Alert>, String, Int?) ->
     }
 }
 
+// Allegato 2.1.33, Tabella 2: hours until someone must be on site.
+private val PRIORITIES = listOf("critical" to "Critical · 2 h", "high" to "High · 4 h", "medium" to "Medium · 8 h", "low" to "Low · 24 h")
 private val KINDS = listOf("Mowing", "Cleaning", "Thermography", "Test", "Inspection", "Repair")
 private val TARGETS = listOf("inverters" to "Inverters", "strings" to "Strings", "panels" to "Panels")
 private val TARGET_HINTS = mapOf("inverters" to "TX1-01, TX1-05", "strings" to "TX1-01 MPPT 3A", "panels" to "Area 1, rows 4 to 9")
@@ -217,10 +264,19 @@ private val TARGET_HINTS = mapOf("inverters" to "TX1-01, TX1-05", "strings" to "
 /** Title, when, what and who; tapped, the whole text, the alert it came from and its comments and photos. */
 @Composable
 private fun PlannedRow(
-    work: PlannedAction, cleared: Boolean, api: Api, people: List<Person>, act: (suspend () -> ApiResult<PlannedActions>) -> Unit,
+    work: PlannedAction, cleared: Boolean, api: Api, people: List<Person>, tasks: Map<String, ContractTask>,
+    act: (suspend () -> ApiResult<PlannedActions>) -> Unit,
 ) {
     val canPlan = Account.me.can("plan")
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var assigning by remember { mutableStateOf(false) }
+    var closing by remember { mutableStateOf(false) }
+    var reportState by remember { mutableStateOf("") }      // "", loading, failed
+    if (closing) CloseDialog(work, tasks, onDismiss = { closing = false }) { report ->
+        closing = false
+        act { api.closeAction(work.id, report) }
+    }
     var expanded by rememberSaveable(work.id) { mutableStateOf(false) }
     val small = MaterialTheme.typography.bodySmall
     val quiet = MaterialTheme.colorScheme.onSurfaceVariant
@@ -243,7 +299,15 @@ private fun PlannedRow(
                     color = when (state) { "now" -> MaterialTheme.colorScheme.primary; "late" -> MaterialTheme.colorScheme.error; else -> quiet },
                 )
             }
+            work.priority?.let { p ->
+                Text("${p.replaceFirstChar { it.uppercase() }} priority" + work.siteBy?.let { " · on site by ${clock(it).orEmpty()}" }.orEmpty(),
+                    style = small, color = if (work.doneAt == null) MaterialTheme.colorScheme.error else quiet)
+            }
             work.trackers?.takeIf { it.size == 2 }?.let { Text("Trackers ${it[0]}–${it[1]}", style = small, color = quiet) }
+            if (work.tasks.isNotEmpty()) {
+                if (expanded && work.report == null) for (id in work.tasks) Text("$id · ${tasks[id]?.text.orEmpty()}", style = small, color = quiet, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                else if (work.report == null) Text("${work.tasks.size} contract tasks", style = small, color = quiet)
+            }
             for ((key, label) in TARGETS) work.on[key]?.let { Text("$label: $it", style = small, color = quiet) }
             if (work.detail.isNotBlank()) {
                 Text(work.detail, Modifier.padding(top = 4.dp), maxLines = if (expanded) Int.MAX_VALUE else 2, overflow = TextOverflow.Ellipsis)
@@ -252,6 +316,8 @@ private fun PlannedRow(
             if (cleared) Text("The alert has cleared", Modifier.padding(top = 4.dp), style = small, color = quiet)
             val who = work.assigneeName ?: work.assignee
             if (who != null || canPlan) Text(who?.let { "Assigned to $it" } ?: "Not assigned", Modifier.padding(top = 4.dp), style = small, color = quiet)
+            if (expanded) work.report?.let { ReportLines(it) }
+            if (reportState == "failed") Text("The report could not be downloaded", style = small, color = MaterialTheme.colorScheme.error)
             if (expanded) {
                 TaskThread(work, api, act)
             } else if (work.comments.isNotEmpty()) {
@@ -260,9 +326,13 @@ private fun PlannedRow(
                 Text(listOfNotNull("$words comments".takeIf { words > 0 }, "$shots photos".takeIf { shots > 0 }).joinToString(" · "), style = small, color = quiet)
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                TextButton(onClick = { act { api.markAction(work.id, if (work.doneAt == null) "done" else "reopen") } }) {
+                TextButton(onClick = { if (work.doneAt == null) closing = true else act { api.markAction(work.id, "reopen") } }) {
                     Text(if (work.doneAt == null) "Done" else "Reopen")
                 }
+                if (work.doneAt != null) TextButton(enabled = reportState != "loading", onClick = {
+                    reportState = "loading"
+                    scope.launch { reportState = if (openReport(context, api, work)) "" else "failed" }
+                }) { Text(if (reportState == "loading") "Preparing" else "Report") }
                 if (canPlan && expanded) Box {
                     TextButton(onClick = { assigning = true }) { Text("Assign") }
                     DropdownMenu(assigning, onDismissRequest = { assigning = false }) {
@@ -283,17 +353,21 @@ private fun PlannedRow(
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
-fun PlanDialog(api: Api, plants: List<String>, about: List<Alert>, onDismiss: () -> Unit, onSaved: (List<PlannedAction>) -> Unit) {
+fun PlanDialog(
+    api: Api, plants: List<String>, about: List<Alert>, tasks: List<ContractTask> = emptyList(), tasksPlant: String? = null,
+    onDismiss: () -> Unit, onSaved: (List<PlannedAction>) -> Unit,
+) {
     val first = about.firstOrNull()
     val scope = rememberCoroutineScope()
     var title by rememberSaveable {
         mutableStateOf(first?.let {
             listOfNotNull(if (about.size == 1) it.inverter else "${about.size} inverters", it.type.replace('_', ' ').lowercase().replaceFirstChar { c -> c.uppercase() })
                 .joinToString(" · ")
-        }.orEmpty())
+        } ?: if (tasks.isNotEmpty()) "Maintenance visit" else "")
     }
+    var priority by rememberSaveable { mutableStateOf<String?>(null) }   // the contract's class of a fault
     var detail by rememberSaveable { mutableStateOf(if (about.size > 1) inverterRanges(about.mapNotNull { it.inverter }) else "") }
-    var plant by rememberSaveable { mutableStateOf(first?.plant ?: plants.firstOrNull().orEmpty()) }
+    var plant by rememberSaveable { mutableStateOf(first?.plant ?: tasksPlant?.takeIf { tasks.isNotEmpty() } ?: plants.firstOrNull().orEmpty()) }
     var day by rememberSaveable { mutableStateOf<String?>(null) }   // ISO date; none: no time set
     var from by rememberSaveable { mutableStateOf("") }
     var to by rememberSaveable { mutableStateOf("") }
@@ -334,7 +408,7 @@ fun PlanDialog(api: Api, plants: List<String>, about: List<Alert>, onDismiss: ()
         val end = t?.let { date?.atTime(it)?.toString() }
         saving = true
         scope.launch {
-            val result = api.addAction(title.trim(), detail.trim(), plant, start, end, first?.id, trackers, kinds, on, assignee)
+            val result = api.addAction(title.trim(), detail.trim(), plant, start, end, first?.id, trackers, kinds, on, assignee, tasks.map { it.id }, priority)
             if (result is ApiResult.Ok) {
                 val minutes = serverTime(start)?.let { Duration.between(plantNow(), it).toMinutes() } ?: 0
                 if (minutes > 0) for ((p, list) in about.groupBy { it.plant }) {
@@ -373,7 +447,16 @@ fun PlanDialog(api: Api, plants: List<String>, about: List<Alert>, onDismiss: ()
                 OutlinedTextField(
                     detail, { detail = it.take(1000) }, Modifier.fillMaxWidth(), label = { Text("Details") }, minLines = 2,
                 )
-                if (about.isEmpty() && plants.size > 1) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (tasks.isNotEmpty()) Text("Contract tasks: " + tasks.joinToString(", ") { it.id.removePrefix("TSK-") },
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (about.isNotEmpty()) {
+                    Text("Contract priority", style = MaterialTheme.typography.labelLarge)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        for ((value, label) in PRIORITIES) FilterChip(selected = priority == value,
+                            onClick = { priority = if (priority == value) null else value }, label = { Text(label) })
+                    }
+                }
+                if (about.isEmpty() && tasks.isEmpty() && plants.size > 1) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     for (p in plants) FilterChip(selected = plant == p, onClick = { plant = p }, label = { Text(plantName(p)) })
                 }
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {

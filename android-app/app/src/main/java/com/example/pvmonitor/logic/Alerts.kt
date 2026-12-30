@@ -116,6 +116,15 @@ fun plannedState(start: String?, end: String?, now: java.time.LocalDateTime = pl
     }
 }
 
+/** When a contract task is due, in words: "85 days late", "due today", "due in 5 days", "never done"; "" when it has no due date. */
+fun dueWords(state: String, left: Int?): String = when {
+    state == "never" -> "never done"
+    left == null -> ""
+    left < 0 -> "${-left} days late"
+    left == 0 -> "due today"
+    else -> "due in $left days"
+}
+
 /** Soonest first; work without a time after the rest, oldest first. */
 fun sortPlanned(actions: List<PlannedAction>): List<PlannedAction> =
     actions.sortedWith(compareBy<PlannedAction> { it.start == null }.thenBy { it.start }.thenBy { it.createdAt })

@@ -104,6 +104,13 @@ data class PlannedAction(
     @SerialName("by_name") val byName: String? = null,
     @SerialName("done_by") val doneBy: String? = null,
     val comments: List<Comment> = emptyList(),
+    /** Ids of the contract tasks this work covers. */
+    val tasks: List<String> = emptyList(),
+    /** The contract's class of a fault (critical, high, medium, low) and by when someone must be on site, plant time. */
+    val priority: String? = null,
+    @SerialName("site_by") val siteBy: String? = null,
+    /** What was written when the work was closed. */
+    val report: WorkReport? = null,
 )
 
 /** One entry of a task's thread; [photo] is the file name the server gave it. */
@@ -136,6 +143,31 @@ data class People(val users: List<Person> = emptyList())
 
 @Serializable
 data class PlannedAlert(val id: String = "", val inverter: String? = null, val type: String = "", val message: String = "")
+
+@Serializable
+data class TaskResult(val id: String = "", val status: String = "", val note: String = "")
+
+@Serializable
+data class WorkReport(
+    val found: String = "", val cause: String = "", val type: String = "", val origin: String = "",
+    @SerialName("down_from") val downFrom: String? = null, @SerialName("down_to") val downTo: String? = null,
+    @SerialName("down_what") val downWhat: String = "", val cost: Double? = null,
+    @SerialName("cost_extra") val costExtra: Boolean = false, val who: String = "", val tasks: List<TaskResult> = emptyList(),
+)
+
+/** One task of the maintenance contract. [state]: late, soon, ok, never (not done yet), daily (from remote), none (not scheduled). */
+@Serializable
+data class ContractTask(
+    val id: String = "", val section: String = "", val text: String = "", val note: String = "", val kind: String = "",
+    val tool: String = "", val freq: String = "", val days: Int? = null, val company: String = "",
+    val last: String? = null, val due: String? = null, val left: Int? = null, val state: String = "none",
+)
+
+@Serializable
+data class Contract(
+    val plant: String = "", val tasks: List<ContractTask> = emptyList(),
+    @SerialName("every_visit") val everyVisit: List<String> = emptyList(),
+)
 
 @Serializable
 data class PlannedActions(val actions: List<PlannedAction> = emptyList())

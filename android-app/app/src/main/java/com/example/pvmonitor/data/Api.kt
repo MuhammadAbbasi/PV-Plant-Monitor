@@ -141,12 +141,24 @@ class Api(private val session: Session) {
     suspend fun addAction(
         title: String, detail: String, plant: String, start: String?, end: String?, alertId: String?, trackers: IntRange? = null,
         kinds: List<String> = emptyList(), on: Map<String, String> = emptyMap(), assignee: String? = null,
+        tasks: List<String> = emptyList(), priority: String? = null,
     ): ApiResult<PlannedActions> =
         call("api/mobile/actions", PlannedActions.serializer(), "assignee" to assignee, "title" to title, "detail" to detail, "plant" to plant,
             "start" to start, "end" to end, "alert" to alertId,
             "tfrom" to trackers?.first?.toString(), "tto" to trackers?.last?.toString(),
             "kinds" to kinds.joinToString(",").ifEmpty { null }, "inverters" to on["inverters"], "strings" to on["strings"],
-            "panels" to on["panels"], method = "POST", body = OnceOnly, http = freshClient)
+            "panels" to on["panels"], "tasks" to tasks.joinToString(",").ifEmpty { null }, "priority" to priority,
+            method = "POST", body = OnceOnly, http = freshClient)
+
+    /** The contract's tasks of that plant with when each is due; no tasks for a plant without a contract. */
+    suspend fun contract(plant: String): ApiResult<Contract> = call("api/mobile/contract", Contract.serializer(), "plant" to plant)
+
+    /** Finishes the work with its closing report (found, type, origin, down_from, down_to, cost, tasks, ...). */
+    suspend fun closeAction(id: String, report: JsonObject): ApiResult<PlannedActions> =
+        call("api/mobile/actions/close", PlannedActions.serializer(), "id" to id, method = "POST", body = jsonBody(report), http = freshClient)
+
+    /** The Word report of finished work, or null when it cannot be had now. */
+    suspend fun report(id: String): ByteArray? = bytes("actions/report", "id" to id)
 
     /** [action]: done, reopen or delete. */
     suspend fun markAction(id: String, action: String): ApiResult<PlannedActions> =
@@ -178,10 +190,12 @@ class Api(private val session: Session) {
             method = "POST", body = jpeg.toRequestBody("image/jpeg".toMediaType()), http = freshClient)
 
     /** The JPEG bytes, or null when it cannot be had now. */
-    suspend fun photo(id: String, name: String): ByteArray? = withContext(Dispatchers.IO) {
+    suspend fun photo(id: String, name: String): ByteArray? = bytes("actions/photo", "id" to id, "name" to name)
+
+    private suspend fun bytes(path: String, vararg query: Pair<String, String>): ByteArray? = withContext(Dispatchers.IO) {
         try {
-            val url = "${session.baseUrl}/api/mobile/actions/photo".toHttpUrl().newBuilder()
-                .addQueryParameter("id", id).addQueryParameter("name", name).build()
+            val url = "${session.baseUrl}/api/mobile/$path".toHttpUrl().newBuilder()
+                .apply { for ((k, v) in query) addQueryParameter(k, v) }.build()
             val request = Request.Builder().url(url)
             session.basicHeader()?.let { request.header("Authorization", it) }
             client.newCall(request.build()).execute().use { if (it.isSuccessful) it.body.bytes() else null }

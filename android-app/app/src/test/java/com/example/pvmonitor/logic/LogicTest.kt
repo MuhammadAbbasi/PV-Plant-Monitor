@@ -15,6 +15,11 @@ class LogicTest {
         assertEquals(true, com.example.pvmonitor.data.Me().can("read")) // the shared login: an admin
     }
 
+    @Test fun dueWords_saysWhenAContractTaskIsDue() {
+        assertEquals(listOf("85 days late", "due today", "due in 5 days", "never done", ""),
+            listOf(dueWords("late", -85), dueWords("soon", 0), dueWords("soon", 5), dueWords("never", null), dueWords("daily", null)))
+    }
+
     @Test fun plain_dropsPictograms() {
         assertEquals("TX1-INV07 PR low", plain("\uD83D\uDD34 TX1-INV07 \u26A0\uFE0F PR low"))
         assertEquals("Power 12 kW → 0 kW", plain("Power 12 kW → 0 kW")) // arrows and units stay
