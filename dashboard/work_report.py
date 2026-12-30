@@ -16,7 +16,11 @@ MONTHS = ("gennaio", "febbraio", "marzo", "aprile", "maggio", "giugno", "luglio"
 TYPES = {"ordinary": "Ordinaria", "extraordinary": "Straordinaria"}
 ORIGINS = {"preventive": "Preventiva", "predictive": "Predittiva", "fault": "Correttiva (guasto)"}
 PRIORITIES = {"critical": "Critica", "high": "Alta", "medium": "Media", "low": "Bassa"}
-TARGETS = (("inverters", "Inverter"), ("strings", "Stringhe"), ("panels", "Moduli"))
+# The plant parts work can be on, after the sections of the contract's task table.
+PARTS = {"panels": "Moduli", "strings": "Stringhe", "structures": "Strutture", "string_boxes": "Scatole di giunzione",
+         "inverters": "Inverter", "lv_panels": "Quadri BT", "transformers": "Trasformatori BT/MT", "mv_panels": "Quadri MT",
+         "cabins": "Cabine", "cables": "Cavi", "grounds": "Strade, recinzione, verde", "cctv": "TVCC e sicurezza",
+         "meteo": "Stazione meteo", "meters": "Contatori", "aux": "Ausiliari e IT", "monitoring": "Sistema di monitoraggio"}
 
 
 def _clock(iso) -> str:
@@ -33,7 +37,7 @@ def rows(action: dict, tasks: dict) -> list:
     report = action.get("report") or {}
     on = action.get("on") or {}
     parts = [f"Tracker {action['trackers'][0]}-{action['trackers'][1]}"] if action.get("trackers") else []
-    parts += [f"{label}: {on[key]}" for key, label in TARGETS if on.get(key)]
+    parts += [PARTS.get(key, key) + (f": {which}" if which else "") for key, which in on.items()]
     tools = sorted({tasks[t["id"]]["tool"] for t in report.get("tasks") or [] if tasks.get(t["id"], {}).get("tool")})
     down = ""
     if report.get("down_from") and report.get("down_to"):

@@ -1183,17 +1183,26 @@ async def add_action(request: Request, assignee: Optional[str] = None, title: Op
                      start: Optional[str] = None, end: Optional[str] = None, alert: Optional[str] = None,
                      tfrom: Optional[int] = None, tto: Optional[int] = None, kinds: Optional[str] = None,
                      inverters: Optional[str] = None, strings: Optional[str] = None, panels: Optional[str] = None,
-                     tasks: Optional[str] = None, priority: Optional[str] = None):
+                     tasks: Optional[str] = None, priority: Optional[str] = None, parts: Optional[str] = None):
     """Plan work, or keep an alert as something to do. start and end are plant time, 'YYYY-MM-DDTHH:MM'.
     tfrom..tto: the tracker numbers the work is on; while it lasts they are not reported as stopped.
     kinds: what is done, comma separated (cleaning, thermography, ...); inverters, strings, panels: what it is on,
     as the person wrote it. Without a title the kinds are the title. assignee: the user name of who does it.
     tasks: ids of the contract tasks this work covers, comma separated. priority: critical | high | medium | low, the
-    contract's class of a fault; the times to answer and to be on site count from now."""
+    contract's class of a fault; the times to answer and to be on site count from now.
+    parts: a JSON object of the plant parts the work is on (meteo, cabins, cables, ...) with which ones, or "" for all."""
     user = _need(request, "plan")
     person = _assignee(assignee)
     kind_list = [k.strip()[:30] for k in (kinds or "").split(",") if k.strip()][:8]
     on = {k: v.strip()[:200] for k, v in (("inverters", inverters), ("strings", strings), ("panels", panels)) if v and v.strip()}
+    if parts:
+        try:
+            more_parts = json.loads(parts)
+        except ValueError:
+            more_parts = None
+        if not isinstance(more_parts, dict):
+            raise HTTPException(status_code=400, detail="Parts not understood")
+        on.update({str(k).strip()[:30]: str(v or "").strip()[:200] for k, v in list(more_parts.items())[:20] if str(k).strip()})
     title = ((title or "").strip() or ", ".join(kind_list))[:120]
     if not title:
         raise HTTPException(status_code=400, detail="A title is needed")

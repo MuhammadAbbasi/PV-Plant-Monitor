@@ -312,6 +312,10 @@ def test_contract_work_and_its_closing_report():
         assert refused(api.add_action(ADMIN, title="x", plant="plant1", priority="urgent"), 400)
         work = run(api.add_action(ADMIN, title="Visit", plant="plant1", tasks="TSK-01,TSK-99,TSK-02,TSK-01", priority="high"))["actions"][0]
         assert work["tasks"] == ["TSK-01", "TSK-02"] and work["site_by"] > work["remote_by"]
+        assert refused(api.add_action(ADMIN, title="x", plant="plant1", parts="[1]"), 400)
+        parts = run(api.add_action(ADMIN, title="Meteo", plant="plant1", inverters="TX1-01", parts='{"meteo": "", "cabins": "TX2"}'))["actions"][-1]
+        assert parts["on"] == {"inverters": "TX1-01", "meteo": "", "cabins": "TX2"}
+        assert ("Componenti", "Inverter: TX1-01; Stazione meteo; Cabine: TX2") in api.work_report.rows(parts, {})
         assert refused(api.close_action(Req({"down_from": "2026-12-30T10:00"}), work["id"]), 400)
         assert refused(api.close_action(Req({"cost": "a lot"}), work["id"]), 400)
         body = {"found": "Tutto regolare", "type": "ordinary", "origin": "nonsense", "down_from": "2026-12-30T10:00", "down_to": "2026-12-30T11:30",
