@@ -79,7 +79,7 @@ def normalize_alert(raw: dict, plant: str, origin: str, date_str: str | None = N
 # Alarm classes, after ISA-18.2: an alarm is what needs someone to act; the rest is information.
 _NOW = ("INVERTER SCATTATO", "POTENZA AC CRITICA", "DC CRITICO", "CORRENTE DC STRINGA", "TRACKER", "PLANT OUTAGE")
 _PLAN = ("GUASTO ISOLAMENTO", "AVVISO DC", "CORRENTE DC", "SENSORE IRRAGGIAMENTO", "POST-PRODUCTION DROP")
-_COMMS = ("COMUNICAZIONE PERSA", "CABINA OFFLINE", "COLLEGAMENTO INSTABILE", "LINK MQTT PERSO", "PORTALE VCOM DOWN",
+_COMMS = ("COMUNICAZIONE PERSA", "CABINA OFFLINE", "DATI CABINA ASSENTI", "COLLEGAMENTO INSTABILE", "LINK MQTT PERSO", "PORTALE VCOM DOWN",
           "INTERNAL GAP")
 COMMS_NOW_S = 3600              # energy data silent this long needs someone
 TRACKER_COMMS_NOW_S = 7200      # trackers report less often

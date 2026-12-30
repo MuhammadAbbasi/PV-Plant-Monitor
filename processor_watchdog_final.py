@@ -1983,10 +1983,13 @@ def _evaluate_alarms(date_str, settings, macro_health, inverter_health, plant_dr
             prev_cabin = prev_alarm_map.get(cabin_alarm_id)
             trip_time = prev_cabin.get("trip_time", timestamp) if prev_cabin else timestamp
             dur_label = _format_elapsed_duration(trip_time) or "appena rilevato"
+            # No data is not a stopped cabin: usually the cabin and its inverters run and only the channel is silent.
+            # The Logger4000 fills what VCOM misses, so a cabin it also reads as silent is missing on both.
+            no_data_from = "VCOM e dai Logger4000" if tx in silent_tx else "VCOM (Logger4000 non confermato)"
             if is_cabin_comms_offline:
                 cabin_msg = (
-                    f"Intera sottostazione {tx} ({CABIN_NAMES[tx]}) OFFLINE: 12/12 inverter senza comunicazione/telemetria "
-                    f"({dur_label}) — verificare interruttore MT cabina o datalogger."
+                    f"Nessun dato da {no_data_from} per i 12 inverter di {tx} ({CABIN_NAMES[tx]}) ({dur_label}). "
+                    f"Manca il canale dati, non è detto che la cabina sia ferma — verificare datalogger e rete, poi interruttore MT."
                 )
             else:
                 cabin_msg = (
@@ -1997,17 +2000,18 @@ def _evaluate_alarms(date_str, settings, macro_health, inverter_health, plant_dr
             # At night a silent cabin is shown, not announced (grey, like a silent inverter at night):
             # nothing is lost and nobody can act. Still silent after production starts -> red, announced.
             cabin_sev = "red" if is_cabin_power_offline or daylight_start <= ora <= actual_sunset else "grey"
+            cabin_type = "CABINA OFFLINE" if is_cabin_power_offline and not is_cabin_comms_offline else "DATI CABINA ASSENTI"
             if prev_cabin:
                 alarm = prev_cabin
                 alarm["inverter"] = f"CABINA {tx}"
-                alarm["type"] = "CABINA OFFLINE"
+                alarm["type"] = cabin_type
                 alarm["severity"] = cabin_sev
                 alarm["message"] = cabin_msg
             else:
                 alarm = {
                     "id": cabin_alarm_id,
                     "inverter": f"CABINA {tx}",
-                    "type": "CABINA OFFLINE",
+                    "type": cabin_type,
                     "severity": cabin_sev,
                     "trip_time": trip_time,
                     "message": cabin_msg,
@@ -2016,7 +2020,8 @@ def _evaluate_alarms(date_str, settings, macro_health, inverter_health, plant_dr
             if should_alert("plant_drop", "dashboard") or should_alert("inverter_trip", "dashboard"):
                 current_active.append(alarm)
             if (should_alert("inverter_trip", "telegram") or should_alert("plant_drop", "telegram")) and should_send_tg(alarm):
-                fire_tg(alarm, "CABINA OFFLINE", f"🚨 *CABINA {tx} ({CABIN_NAMES[tx]}) OFFLINE*\n{cabin_msg}")
+                head = "FERMA" if cabin_type == "CABINA OFFLINE" else f"NESSUN DATO DA {no_data_from.split(' (')[0].upper()}"
+                fire_tg(alarm, cabin_type, f"🚨 *CABINA {tx} ({CABIN_NAMES[tx]}): {head}*\n{cabin_msg}")
         else:
             if cabin_alarm_id in prev_alarm_map:
                 past_alarm = prev_alarm_map[cabin_alarm_id]
@@ -2052,7 +2057,7 @@ def _evaluate_alarms(date_str, settings, macro_health, inverter_health, plant_dr
             )
             if inv_tx in offline_cabins:
                 comms_sev = "grey"
-                comms_msg = f"Cabina {inv_tx} offline — nessun dato telemetrico per questo inverter."
+                comms_msg = f"Nessun dato da {'VCOM e dai Logger4000' if inv_tx in silent_tx else 'VCOM'} per tutta la cabina {inv_tx}."
             elif is_day_prod:
                 comms_sev = "red"
                 comms_msg = "Comunicazione inverter persa durante produzione diurna — verificare inverter/Modbus."
