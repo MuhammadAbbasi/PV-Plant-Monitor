@@ -90,6 +90,8 @@ data class PlannedAction(
     val end: String? = null,
     /** The alert it was made from, as it read then. */
     val alert: PlannedAlert? = null,
+    /** First and last tracker number the work is on; while it lasts they are not reported as stopped. */
+    val trackers: List<Int>? = null,
     @SerialName("done_at") val doneAt: String? = null,
     @SerialName("created_at") val createdAt: String? = null,
 )
@@ -274,6 +276,8 @@ data class Tracker(
     val lastUpdate: String?,
     /** The server's verdict: none | suspected | confirmed; empty from a server that does not judge. */
     val stop: String = "",
+    /** Title of the planned work this tracker is under right now. */
+    val planned: String? = null,
 )
 
 @Serializable
@@ -293,7 +297,7 @@ internal fun trackersOf(rows: List<JsonElement>): List<Tracker> = rows.mapIndexe
         unit = trackerUnit(ncu, tcu),
         actual = f["actual_angle"].number, target = f["target_angle"].number,
         alarm = f["alarm"].text, mode = f["mode"].text, lastUpdate = f["last_update"].text,
-        stop = f["stop"].text.orEmpty(),
+        stop = f["stop"].text.orEmpty(), planned = f["planned"].text,
     )
 }.distinctBy { it.key } // the server's primary key; a repeat would crash the list
 

@@ -26,6 +26,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Card
@@ -100,7 +101,7 @@ private class Fleet(trackers: List<Tracker>, now: LocalDateTime) {
     val byNumber: Map<Int, Row1>
 
     init {
-        all = trackers.map { Row1(it, trackerState(it.alarm, it.mode, it.actual, it.target, it.lastUpdate, now, it.stop)) }
+        all = trackers.map { Row1(it, trackerState(it.alarm, it.mode, it.actual, it.target, it.lastUpdate, now, it.stop, it.planned != null)) }
             .sortedBy { it.tracker.number ?: Int.MAX_VALUE }
         problems = all.filter { it.state != TrackerState.TRACKING }.sortedBy { it.state }
         byNumber = all.filter { it.tracker.number != null }.associateBy { it.tracker.number!! }
@@ -132,6 +133,7 @@ private fun look(state: TrackerState, mode: String? = null) = when (state) {
     TrackerState.STOPPED, TrackerState.ALARM -> Icons.Filled.Warning to criticalTint
     TrackerState.SUSPECTED -> Icons.Filled.Info to warningTint
     TrackerState.MODE -> Icons.Filled.Settings to modeTint(mode)
+    TrackerState.PLANNED -> Icons.Filled.DateRange to SourceBlue
     TrackerState.OFFLINE -> Icons.Filled.Clear to neutralTint
     TrackerState.TRACKING -> Icons.Filled.CheckCircle to okTint
 }
@@ -195,7 +197,9 @@ internal fun TrackersTab(api: Api) {
                 }
                 // Modes are named one by one, each in its colour, only when some tracker is in one.
                 val modes = fleet.all.filter { it.state == TrackerState.MODE }.groupBy { it.tracker.mode?.trim().orEmpty().ifEmpty { "No mode" } }
-                if (modes.isNotEmpty()) FlowRow(Modifier.alpha(dim), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                val planned = fleet.all.count { it.state == TrackerState.PLANNED }
+                if (modes.isNotEmpty() || planned > 0) FlowRow(Modifier.alpha(dim), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                    if (planned > 0) IconLabel(Icons.Filled.DateRange, SourceBlue, "$planned in planned work")
                     for ((name, rows) in modes.toSortedMap()) IconLabel(Icons.Filled.Settings, modeTint(rows.first().tracker.mode), "${rows.size} $name")
                 }
                 val heartbeat = secondsAgo(link.value?.lastHeartbeat.text)

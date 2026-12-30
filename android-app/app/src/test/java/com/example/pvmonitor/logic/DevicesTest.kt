@@ -27,6 +27,9 @@ class DevicesTest {
         assertEquals(TrackerState.OFFLINE, state("red", "AM", "2026-12-25T11:59:59"))
         assertEquals(TrackerState.OFFLINE, state("green", "AM", null))
         assertEquals(TrackerState.ALARM, state("red", "AM", fresh))
+        // planned work explains the angle and the mode, not the tracker's own alarm or its silence
+        assertEquals(TrackerState.PLANNED, trackerState("green", "MM", 90.0, 20.0, fresh, now, "confirmed", planned = true))
+        assertEquals(TrackerState.ALARM, trackerState("red", "MM", 90.0, 20.0, fresh, now, "confirmed", planned = true))
         assertEquals(TrackerState.ALARM, state("yellow", "AM", fresh))
         for (healthy in listOf(null, "", " ", "none", "Normal", "OK", "white", "BLUE_OK", "grey")) {
             assertEquals(healthy, TrackerState.TRACKING, state(healthy, "AM", fresh))

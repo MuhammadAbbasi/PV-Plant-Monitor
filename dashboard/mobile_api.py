@@ -19,7 +19,7 @@ from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 
-from dashboard.mobile_logic import (SLOT_TIMES, TtlCache, alert_class, alert_key, day_slots, handled, inverter_totals, tracker_stop, dedupe_alerts, heat_row, logger_source,
+from dashboard.mobile_logic import (SLOT_TIMES, TtlCache, alert_class, alert_key, day_slots, handled, inverter_totals, planned_trackers, tracker_stop, dedupe_alerts, heat_row, logger_source,
                                     keep_strings, merge_power, minute_of, newest_slot, normalize_alert, num, plant_state,
                                     power_limit_alerts, string_verdicts, to_iso, unless_missing)
 from plants import plant_name
@@ -737,13 +737,18 @@ def _plant1_map() -> dict:
         own[iid] = _worst([_sev(st.get(k)) for k in ("pr", "temp", "ac", "iso")] + named)
     down = {iid for iid, sev in own.items() if sev in ("warning", "critical")}
     rows = []
+    under = planned_trackers(_planned())
     for t in trackers:
         ts = tracker_state.get(t["id"]) or {}
         lines = [_line(f"NCU {t['ncu']} · TCU {t['tcu']}")]
         actual, target = num(ts.get("actual_angle")), num(ts.get("target_angle"))
         if actual is not None and target is not None:
             lines.append(_line(f"Angle {actual:.1f}°, target {target:.1f}°"))
-        lines.append(_line(str(ts.get("reason") or "Tracker"), _sev(ts.get("status")), "t"))
+        work = under.get(int(num(t.get("n")) or 0))
+        if work is not None:            # someone put it there: no mark on the map
+            lines.append(_line(f"Planned work · {work}", "none", "t"))
+        else:
+            lines.append(_line(str(ts.get("reason") or "Tracker"), _sev(ts.get("status")), "t"))
         for sid, mppt in zip(t.get("strings") or [], t.get("mppts") or []):
             st = strings.get(sid) or {}
             sev, amps = _sev(st.get("status")), num(st.get("per_string_a"))
@@ -989,14 +994,15 @@ def _change_planned(change) -> dict:
     return {"actions": actions}
 
 
-def _add_planned(title: str, detail: str, plant: str, start: Optional[str], end: Optional[str], alert_id: Optional[str]) -> dict:
+def _add_planned(title: str, detail: str, plant: str, start: Optional[str], end: Optional[str], alert_id: Optional[str],
+                 trackers: Optional[list[int]] = None) -> dict:
     alert = None
     if alert_id:                        # the alert's own words are copied: the entry outlives the alert
         active = _cached(LIVE_CACHE, ("alerts", plant), _all_alerts, [plant])["active"]
         alert = next(({k: a[k] for k in ("origin", "id", "inverter", "type", "trip_time", "message")}
                       for a in active if a["id"] == alert_id), None)
     entry = {"id": uuid.uuid4().hex[:12], "title": title, "detail": detail, "plant": plant, "start": start, "end": end,
-             "alert": alert, "done_at": None}
+             "alert": alert, "trackers": trackers, "done_at": None}
     return _change_planned(lambda actions, now: actions.append({**entry, "created_at": now}))
 
 
@@ -1007,15 +1013,22 @@ async def get_actions():
 
 @router.post("/actions")
 async def add_action(title: Optional[str] = None, detail: Optional[str] = None, plant: Optional[str] = None,
-                     start: Optional[str] = None, end: Optional[str] = None, alert: Optional[str] = None):
-    """Plan work, or keep an alert as something to do. start and end are plant time, 'YYYY-MM-DDTHH:MM'."""
+                     start: Optional[str] = None, end: Optional[str] = None, alert: Optional[str] = None,
+                     tfrom: Optional[int] = None, tto: Optional[int] = None):
+    """Plan work, or keep an alert as something to do. start and end are plant time, 'YYYY-MM-DDTHH:MM'.
+    tfrom..tto: the tracker numbers the work is on; while it lasts they are not reported as stopped."""
     title = (title or "").strip()[:120]
     if not title:
         raise HTTPException(status_code=400, detail="A title is needed")
     start, end = _when(start), _when(end)
     if start and end and end < start:
         raise HTTPException(status_code=400, detail="The end is before the start")
-    return _reply(await asyncio.to_thread(_add_planned, title, (detail or "").strip()[:1000], _plant_id(plant), start, end, alert))
+    trackers = None
+    if tfrom is not None or tto is not None:
+        trackers = [tfrom or tto, tto or tfrom]
+        if not 1 <= trackers[0] <= trackers[1] <= 9999:
+            raise HTTPException(status_code=400, detail="Tracker numbers not understood")
+    return _reply(await asyncio.to_thread(_add_planned, title, (detail or "").strip()[:1000], _plant_id(plant), start, end, alert, trackers))
 
 
 @router.post("/actions/mark")
@@ -1048,8 +1061,10 @@ def _trackers() -> list[dict]:
     for ncu, tcu, ts, actual, target in history:        # newest first: the first one older than the latest reading
         if (ncu, tcu) not in before and str(ts) < newest.get((ncu, tcu), ""):
             before[(ncu, tcu)] = (actual, target)
+    under = planned_trackers(_planned())
     return [{**r, "stop": tracker_stop(num(r.get("actual_angle")), num(r.get("target_angle")),
-                                       before.get((r.get("ncu_id"), r.get("tcu_id"))), limit), "limit_deg": limit}
+                                       before.get((r.get("ncu_id"), r.get("tcu_id"))), limit), "limit_deg": limit,
+             "planned": under.get(int(num(r.get("tracker_no")) or 0))}
             for r in rows]
 
 

@@ -136,9 +136,12 @@ class Api(private val session: Session) {
     suspend fun actions(): ApiResult<PlannedActions> = call("api/mobile/actions", PlannedActions.serializer())
 
     /** [start] and [end] are plant time, 'YYYY-MM-DDTHH:MM'; [alertId] keeps that alert's words with the entry. */
-    suspend fun addAction(title: String, detail: String, plant: String, start: String?, end: String?, alertId: String?): ApiResult<PlannedActions> =
+    suspend fun addAction(
+        title: String, detail: String, plant: String, start: String?, end: String?, alertId: String?, trackers: IntRange? = null,
+    ): ApiResult<PlannedActions> =
         call("api/mobile/actions", PlannedActions.serializer(), "title" to title, "detail" to detail, "plant" to plant,
-            "start" to start, "end" to end, "alert" to alertId, method = "POST", body = OnceOnly, http = freshClient)
+            "start" to start, "end" to end, "alert" to alertId,
+            "tfrom" to trackers?.first?.toString(), "tto" to trackers?.last?.toString(), method = "POST", body = OnceOnly, http = freshClient)
 
     /** [action]: done, reopen or delete. */
     suspend fun markAction(id: String, action: String): ApiResult<PlannedActions> =

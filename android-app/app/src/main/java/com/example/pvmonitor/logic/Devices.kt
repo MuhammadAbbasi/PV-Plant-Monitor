@@ -23,7 +23,8 @@ const val TRACKER_OFF_TARGET_DEG = 6.0
 
 /** Declared worst first: the order of the problem list. */
 enum class TrackerState(val label: String) {
-    STOPPED("Stopped"), ALARM("Alarm"), SUSPECTED("Checking"), MODE("Other mode"), OFFLINE("Offline"), TRACKING("Tracking")
+    STOPPED("Stopped"), ALARM("Alarm"), SUSPECTED("Checking"), MODE("Other mode"), PLANNED("Planned work"),
+    OFFLINE("Offline"), TRACKING("Tracking")
 }
 
 /** As the server's get_stopped_trackers: white is an empty alarm cell. Grey is the web dashboard's own addition. */
@@ -36,15 +37,17 @@ private fun modeOf(mode: String?) = mode?.trim()?.uppercase().orEmpty()
  * readings without turning ([stop] "confirmed"). Checking: off its target, to be confirmed by the next reading.
  * Mode: where it should be, but in a mode someone or the system set. The angle is judged in every mode: a
  * tracker that does not reach its wind stow matters more than one that is late following the sun.
+ * Planned work: someone put it where it is ([planned]), so neither its angle nor its mode is a finding.
  */
 fun trackerState(
     alarm: String?, mode: String?, actual: Double?, target: Double?, lastUpdate: String?,
-    now: LocalDateTime = plantNow(), stop: String = "",
+    now: LocalDateTime = plantNow(), stop: String = "", planned: Boolean = false,
 ): TrackerState {
     val age = secondsAgo(lastUpdate, now)
     return when {
         age == null || age > TRACKER_OFFLINE_S -> TrackerState.OFFLINE
         alarm?.trim()?.lowercase().orEmpty() !in HEALTHY_ALARMS -> TrackerState.ALARM
+        planned -> TrackerState.PLANNED
         stop == "confirmed" -> TrackerState.STOPPED
         stop == "suspected" -> TrackerState.SUSPECTED
         // a server that does not judge: off target is a suspicion, never a stop

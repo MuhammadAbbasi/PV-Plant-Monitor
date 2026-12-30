@@ -210,6 +210,7 @@ private fun PlannedRow(work: PlannedAction, cleared: Boolean, onMark: (String) -
                     color = when (state) { "now" -> MaterialTheme.colorScheme.primary; "late" -> MaterialTheme.colorScheme.error; else -> quiet },
                 )
             }
+            work.trackers?.takeIf { it.size == 2 }?.let { Text("Trackers ${it[0]}–${it[1]}", style = small, color = quiet) }
             if (work.detail.isNotBlank()) {
                 Text(work.detail, Modifier.padding(top = 4.dp), maxLines = if (expanded) Int.MAX_VALUE else 2, overflow = TextOverflow.Ellipsis)
             }
@@ -243,6 +244,8 @@ fun PlanDialog(api: Api, plants: List<String>, about: List<Alert>, onDismiss: ()
     var day by rememberSaveable { mutableStateOf<String?>(null) }   // ISO date; none: no time set
     var from by rememberSaveable { mutableStateOf("") }
     var to by rememberSaveable { mutableStateOf("") }
+    var firstTracker by rememberSaveable { mutableStateOf("") }
+    var lastTracker by rememberSaveable { mutableStateOf("") }
     var picking by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var saving by remember { mutableStateOf(false) }
@@ -251,11 +254,17 @@ fun PlanDialog(api: Api, plants: List<String>, about: List<Alert>, onDismiss: ()
     fun save() {
         val f = parseTime(from)
         val t = parseTime(to)
+        val t1 = firstTracker.trim().toIntOrNull()
+        val t2 = lastTracker.trim().toIntOrNull() ?: t1
+        val trackers = if (t1 != null && t2 != null && plant == "plant1") t1..t2 else null
         error = when {
             title.isBlank() -> "Say what is to be done"
             (from.isNotBlank() && f == null) || (to.isNotBlank() && t == null) -> "Write times as 05:30 (24 hours)"
             t != null && f == null -> "Set the start time too"
             t != null && f != null && t < f -> "The end is before the start"
+            plant == "plant1" && (firstTracker.isNotBlank() || lastTracker.isNotBlank()) && (trackers == null || trackers.first < 1 || trackers.isEmpty()) ->
+                "Write the trackers as numbers, first then last"
+            trackers != null && f == null && day == null -> "Set when: the trackers are left alone only during the work"
             else -> null
         }
         if (error != null) return
@@ -264,7 +273,7 @@ fun PlanDialog(api: Api, plants: List<String>, about: List<Alert>, onDismiss: ()
         val end = t?.let { date?.atTime(it)?.toString() }
         saving = true
         scope.launch {
-            val result = api.addAction(title.trim(), detail.trim(), plant, start, end, first?.id)
+            val result = api.addAction(title.trim(), detail.trim(), plant, start, end, first?.id, trackers)
             if (result is ApiResult.Ok) {
                 val minutes = serverTime(start)?.let { Duration.between(plantNow(), it).toMinutes() } ?: 0
                 if (minutes > 0) for ((p, list) in about.groupBy { it.plant }) {
@@ -317,6 +326,17 @@ fun PlanDialog(api: Api, plants: List<String>, about: List<Alert>, onDismiss: ()
                         placeholder = { Text("05:30") }, singleLine = true, keyboardOptions = numbers)
                     OutlinedTextField(to, { to = it.take(5) }, Modifier.weight(1f), label = { Text("To") },
                         placeholder = { Text("12:00") }, singleLine = true, keyboardOptions = numbers)
+                }
+                if (plant == "plant1") {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        val numbers = KeyboardOptions(keyboardType = KeyboardType.Number)
+                        OutlinedTextField(firstTracker, { firstTracker = it.take(4) }, Modifier.weight(1f), label = { Text("Tracker from") },
+                            singleLine = true, keyboardOptions = numbers)
+                        OutlinedTextField(lastTracker, { lastTracker = it.take(4) }, Modifier.weight(1f), label = { Text("to") },
+                            singleLine = true, keyboardOptions = numbers)
+                    }
+                    Text("During the work these trackers are not reported as stopped.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             }

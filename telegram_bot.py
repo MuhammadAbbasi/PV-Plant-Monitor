@@ -356,6 +356,12 @@ def get_latest_dashboard_json() -> dict | None:
 
             # Inject stopped trackers into active_anomalies so /alerts and /status pick them up
             if stopped:
+                try:    # trackers under planned work are where someone put them: not listed as blocked
+                    from dashboard.mobile_logic import planned_trackers
+                    under = planned_trackers(json.loads((Path(__file__).parent / "db" / "planned_actions.json").read_text(encoding="utf-8")))
+                    stopped = [s for s in stopped if int(s.get("tracker_no") or 0) not in under]
+                except (OSError, ValueError, TypeError):
+                    pass
                 anomalies = list(data.get("active_anomalies", []))
                 existing_inverters = {a.get("inverter") for a in anomalies if isinstance(a, dict)}
                 for s in stopped:
