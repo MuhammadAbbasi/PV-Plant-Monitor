@@ -11,12 +11,16 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
+import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -33,11 +37,21 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.pvmonitor.data.Api
 import com.example.pvmonitor.data.ApiResult
+import com.example.pvmonitor.data.EquipmentInfo
 import com.example.pvmonitor.data.SafetyTopic
 import com.example.pvmonitor.data.WorkSetup
+import com.example.pvmonitor.logic.clock
+import com.example.pvmonitor.logic.plantToday
 import kotlinx.coroutines.launch
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 
 private fun lines(text: String) = text.lines().map { it.trim() }.filter { it.isNotEmpty() }
+private fun day(iso: String) = runCatching { LocalDate.parse(iso).format(DateTimeFormatter.ofPattern("d MMM yyyy", Locale.US)) }.getOrDefault(iso)
+private const val CAL_SOON_DAYS = 30L
 
 /** Admins: who signs the documents, the equipment to choose from, the emergency numbers and the safety topics. */
 @Composable
@@ -57,17 +71,33 @@ fun SetupCard(api: Api) {
             else "${now.equipment.size} equipment · ${now.safety.size} safety topics · documents signed by ${now.author.ifBlank { "nobody" }}",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+        // Calibrations that are over, or will be within a month.
+        val limit = plantToday().plusDays(CAL_SOON_DAYS).toString()
+        val due = now?.equipmentInfo.orEmpty().filter { it.value.calDue.isNotEmpty() && it.value.calDue <= limit }
+        if (due.isNotEmpty()) Text(
+            "Calibration: " + due.entries.joinToString(", ") { (name, info) ->
+                "$name " + if (info.calDue < plantToday().toString()) "expired ${day(info.calDue)}" else "until ${day(info.calDue)}"
+            },
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error,
+        )
     }
 }
+
+/** One piece of equipment while it is edited. */
+private data class ToolDraft(val name: String, val serial: String, val calDue: String)
 
 /** One safety topic while it is edited: its lists are text, a line each. */
 private data class TopicDraft(val key: String, val title: String, val applies: List<String>, val rules: String, val dpi: String)
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun SetupDialog(api: Api, setup: WorkSetup, onDismiss: () -> Unit, onSaved: (WorkSetup) -> Unit) {
     val scope = rememberCoroutineScope()
     var author by remember { mutableStateOf(setup.author) }
-    var equipment by remember { mutableStateOf(setup.equipment.joinToString("\n")) }
+    var equipment by remember {
+        mutableStateOf(setup.equipment.map { name -> setup.equipmentInfo[name].let { ToolDraft(name, it?.serial.orEmpty(), it?.calDue.orEmpty()) } })
+    }
+    var dateFor by remember { mutableStateOf<Int?>(null) }          // the equipment whose calibration day is being picked
     var emergency by remember { mutableStateOf(setup.emergency.joinToString("\n")) }
     var topics by remember {
         mutableStateOf(setup.safety.map { TopicDraft(it.key, it.title, it.applies, it.rules.joinToString("\n"), it.dpi.joinToString("\n")) })
@@ -83,13 +113,31 @@ private fun SetupDialog(api: Api, setup: WorkSetup, onDismiss: () -> Unit, onSav
     fun save() {
         saving = true
         scope.launch {
-            val result = api.saveSetup(WorkSetup(author.trim(), lines(equipment), lines(emergency),
-                topics.filter { it.title.isNotBlank() }.map { SafetyTopic(it.key, it.title.trim(), it.applies, lines(it.rules), lines(it.dpi)) }))
+            val listed = equipment.filter { it.name.isNotBlank() }
+            val result = api.saveSetup(WorkSetup(
+                author = author.trim(), equipment = listed.map { it.name.trim() }, emergency = lines(emergency),
+                safety = topics.filter { it.title.isNotBlank() }.map { SafetyTopic(it.key, it.title.trim(), it.applies, lines(it.rules), lines(it.dpi)) },
+                equipmentInfo = listed.associate { it.name.trim() to EquipmentInfo(it.serial.trim(), it.calDue) },
+            ))
             if (result is ApiResult.Ok) onSaved(result.value) else error = "Not saved. Check the connection and try again."
             saving = false
         }
     }
 
+    dateFor?.let { i ->
+        fun set(due: String) { equipment = equipment.toMutableList().also { it[i] = it[i].copy(calDue = due) }; dateFor = null }
+        val state = rememberDatePickerState(equipment[i].calDue.takeIf { it.isNotEmpty() }
+            ?.let { runCatching { LocalDate.parse(it).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli() }.getOrNull() })
+        DatePickerDialog(
+            onDismissRequest = { dateFor = null },
+            confirmButton = {
+                TextButton(onClick = {
+                    set(state.selectedDateMillis?.let { Instant.ofEpochMilli(it).atZone(ZoneOffset.UTC).toLocalDate().toString() }.orEmpty())
+                }) { Text("OK") }
+            },
+            dismissButton = { TextButton(onClick = { set("") }) { Text("No date") } },
+        ) { DatePicker(state) }
+    }
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.fillMaxSize()) {
             Column(Modifier.imePadding()) {
@@ -102,7 +150,26 @@ private fun SetupDialog(api: Api, setup: WorkSetup, onDismiss: () -> Unit, onSav
                 error?.let { Text(it, Modifier.padding(start = 16.dp, top = 8.dp, end = 16.dp), color = MaterialTheme.colorScheme.error) }
                 Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     OutlinedTextField(author, { author = it.take(80) }, Modifier.fillMaxWidth(), singleLine = true, label = { Text("Documents signed by") })
-                    OutlinedTextField(equipment, { equipment = it }, Modifier.fillMaxWidth(), minLines = 3, label = { Text("Equipment, one a line") })
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Equipment", Modifier.weight(1f), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                        TextButton(onClick = { equipment = equipment + ToolDraft("", "", "") }) { Text("Add") }
+                    }
+                    Text("Work that takes equipment books it from its start to its end.", style = small, color = quiet)
+                    equipment.forEachIndexed { i, tool ->
+                        fun change(new: ToolDraft) { equipment = equipment.toMutableList().also { it[i] = new } }
+                        PlainCard {
+                            OutlinedTextField(tool.name, { change(tool.copy(name = it.take(80))) }, Modifier.fillMaxWidth(), singleLine = true, label = { Text("Name") })
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedTextField(tool.serial, { change(tool.copy(serial = it.take(60))) }, Modifier.weight(1f), singleLine = true, label = { Text("Serial number") })
+                                PickField("Calibration until", tool.calDue.takeIf { it.isNotEmpty() }?.let(::day) ?: "No date", Modifier.weight(1f)) { dateFor = i }
+                            }
+                            if (tool.calDue.isNotEmpty() && tool.calDue < plantToday().toString()) Text("The calibration has expired", style = small, color = MaterialTheme.colorScheme.error)
+                            for (b in setup.bookings[tool.name].orEmpty()) {
+                                Text("Booked ${clock(b.start).orEmpty()} to ${clock(b.end).orEmpty()} · ${b.title.orEmpty()}" + b.who?.let { " · $it" }.orEmpty(), style = small, color = quiet)
+                            }
+                            TextButton(onClick = { equipment = equipment.filterIndexed { j, _ -> j != i } }) { Text("Remove") }
+                        }
+                    }
                     OutlinedTextField(emergency, { emergency = it }, Modifier.fillMaxWidth(), minLines = 2, label = { Text("Emergency numbers, one a line") })
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("Safety topics", Modifier.weight(1f), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)

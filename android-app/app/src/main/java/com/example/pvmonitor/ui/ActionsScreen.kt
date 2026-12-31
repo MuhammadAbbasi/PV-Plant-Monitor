@@ -426,7 +426,7 @@ private fun PlannedRow(
 
 /** A field that is chosen, not typed: it shows the value and opens a picker when tapped. */
 @Composable
-private fun PickField(label: String, value: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
+internal fun PickField(label: String, value: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
     Box(modifier) {
         OutlinedTextField(value, {}, Modifier.fillMaxWidth(), readOnly = true, singleLine = true, label = { Text(label) })
         Box(Modifier.matchParentSize().clickable(onClick = onClick))
@@ -548,7 +548,7 @@ fun PlanDialog(
                 }
                 onSaved(result.value.actions)
             } else {
-                error = NOT_SAVED
+                error = (result as? ApiResult.Failed)?.message ?: NOT_SAVED      // the server says when equipment is already booked
             }
             saving = false
         }
@@ -631,7 +631,14 @@ fun PlanDialog(
                             label = { Text("${partName(key)}: which (optional)") }, placeholder = PART_HINTS[key]?.let { { Text(it) } }, singleLine = true)
                     }
                     setup?.equipment?.takeIf { it.isNotEmpty() }?.let { equipment ->
-                        MultiPick("Equipment", (equipment + tools).distinct().map { it to it }, tools, { tools = it }, empty = "None")
+                        // Beside each name what stands in its way: the work that holds it next, a calibration that is over by then.
+                        val onDay = day ?: today.toString()
+                        MultiPick("Equipment", (equipment + tools).distinct().map { name ->
+                            val held = setup?.bookings?.get(name)?.firstOrNull()?.let { "booked ${clock(it.start).orEmpty()}" }
+                            val late = setup?.equipmentInfo?.get(name)?.calDue?.takeIf { it.isNotEmpty() && it < onDay }?.let { "calibration expired" }
+                            name to listOfNotNull(name, held, late).joinToString(" · ")
+                        }, tools, { tools = it }, empty = "None")
+                        Text("Equipment is booked for the time of the work; set the date and times to book it.", style = small, color = quiet)
                     }
                     Heading("When")
                     PickField("Date", day?.let { LocalDate.parse(it).format(DateTimeFormatter.ofPattern("EEE d MMM yyyy", Locale.US)) } ?: "No date") { picking = true }

@@ -150,11 +150,24 @@ data class SafetyTopic(
     val rules: List<String> = emptyList(), val dpi: List<String> = emptyList(),
 )
 
+/** What is known about one piece of equipment: its serial number and the day its calibration is valid until (ISO date). */
+@Serializable
+data class EquipmentInfo(val serial: String = "", @SerialName("cal_due") val calDue: String = "")
+
+/** Planned work that holds a piece of equipment from [start] to [end], plant time. */
+@Serializable
+data class Booking(val id: String? = null, val title: String? = null, val start: String = "", val end: String = "", val who: String? = null)
+
 /** What an admin sets up for planned work: who signs the documents, the equipment to choose from, the safety topics. */
+@OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
 @Serializable
 data class WorkSetup(
     val author: String = "", val equipment: List<String> = emptyList(), val emergency: List<String> = emptyList(),
     val safety: List<SafetyTopic>,      // no default: it is always sent, also when empty
+    /** By equipment name. Always sent: without it the server keeps what it had, as for an app from before serial numbers. */
+    @kotlinx.serialization.EncodeDefault @SerialName("equipment_info") val equipmentInfo: Map<String, EquipmentInfo> = emptyMap(),
+    /** By equipment name, the planned work that holds it, soonest first. From the server only. */
+    val bookings: Map<String, List<Booking>> = emptyMap(),
 )
 
 @Serializable
