@@ -2246,6 +2246,10 @@ def _evaluate_alarms(date_str, settings, macro_health, inverter_health, plant_dr
             ready_for_tg = (ac_status == "red") and (
                 ac_fault_kind == "tripped" or alarm.get("crit_passes", 0) >= req_ac_passes
             )
+            # one cause, one message: with the insulation below the limit the inverter does not start,
+            # and GUASTO ISOLAMENTO (below) says it is stopped
+            if iso_fault_active(h.get("iso_v"), f"ISO_{inv_id}" in prev_alarm_map):
+                ready_for_tg = False
             if ready_for_tg and should_alert(ac_cat, "telegram") and should_send_tg(alarm):
                 if ac_fault_kind == "derated":
                     pct = int(round((ac_ratio or 0) * 100))
@@ -2265,8 +2269,8 @@ def _evaluate_alarms(date_str, settings, macro_health, inverter_health, plant_dr
                 orig_cat = prev_alarm.get("pref_category", "ac_drop")
                 orig_sev = prev_alarm.get("severity", "yellow")
                 if should_alert("recovery", "telegram") and should_alert(orig_cat, "telegram"):
-                    # Only send recovery for critical trips
-                    if orig_sev == "red":
+                    # Only send recovery for critical trips that were announced
+                    if orig_sev == "red" and prev_alarm.get("last_tg_sent"):
                         add_tg_msg("RIPRISTINO", f"✅ {prev_alarm['type']} ({inv_label}) ripristinato")
 
         # --- 4. Temperature Alarm ---
@@ -2367,7 +2371,8 @@ def _evaluate_alarms(date_str, settings, macro_health, inverter_health, plant_dr
             if should_alert("iso_fault", "dashboard"):
                 current_active.append(alarm)
             if iso_val is not None and should_alert("iso_fault", "telegram") and should_send_tg(alarm):
-                fire_tg(alarm, "GUASTO ISOLAMENTO", f"🔌 *GUASTO ISOLAMENTO* ({inv_label})\nValore: *{iso_val} kΩ*{msg_suffix}")
+                fire_tg(alarm, "GUASTO ISOLAMENTO", f"🔌 *GUASTO ISOLAMENTO* ({inv_label})\nValore: *{iso_val} kΩ*"
+                        + (" — *inverter fermo*" if h.get("ac_fault_kind") == "tripped" else "") + msg_suffix)
         else:
             if iso_alarm_id in prev_alarm_map:
                 prev_alarm = prev_alarm_map[iso_alarm_id]

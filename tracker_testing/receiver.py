@@ -567,6 +567,10 @@ def handle_power_limit(payload):
         events.insert(0, {"time": ts, "level": a.get("level"), "type": a.get("type"),
                           "text": _plain(a.get("text", ""))})
     payload["last_alerts"] = alerts
+    import tg_mute
+    quiet = set(state.get("iso_quiet") or [])
+    held = [tg_mute.explained_by_insulation(a, payload.get("inverters") or [], quiet) for a in alerts]
+    state["iso_quiet"] = sorted(quiet)
     state.update(latest=payload, received_at=now.isoformat(timespec="seconds"),
                  events=events[:POWER_LIMIT_MAX_EVENTS])
     try:
@@ -580,7 +584,10 @@ def handle_power_limit(payload):
     ref_txt = f"{ref:.1f}%" if ref is not None else "n/d"
     logging.info(f"[POWER LIMIT] ref {ref_txt} · {payload.get('total_active_power_kw')} kW · "
                  f"state {payload.get('state')} · open {len(payload.get('problems') or [])} · alerts {len(alerts)}")
-    for a, shot in zip(alerts, shots):
+    for a, shot, same_cause in zip(alerts, shots, held):
+        if same_cause:      # stopped for low insulation: the watchdog's GUASTO ISOLAMENTO already says so
+            logging.info(f"[POWER LIMIT] {a.get('type')} not sent: insulation fault ({', '.join(a.get('inverters') or [])})")
+            continue
         # a reminder at night says nothing new: kept in the events above, not sent. By day it is
         # sent even at 0 kW (limitation, maintenance, rain). The first alert and "resolved" always go.
         if a.get("type") == "reminder" and is_night(ts):
@@ -593,7 +600,6 @@ def handle_power_limit(payload):
             logging.warning(f"[PUSH] skipped: {e}")
         markup = None
         if a.get("type") != "resolved":              # "hide for today" (tg_mute): Telegram only, not the push
-            import tg_mute
             label = ", ".join(a.get("inverters") or []) or str(a.get("kind") or "limite")
             key = tg_mute.short_key("PL", f"{a.get('kind')}:{label}")
             if key in tg_mute.muted_keys():

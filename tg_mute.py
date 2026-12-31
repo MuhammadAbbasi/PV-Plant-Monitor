@@ -18,6 +18,26 @@ DB = Path(__file__).resolve().parent / "db" / "tg_mute.db"
 ASK_AFTER = 3
 PREFIX = "mute:"
 MAX_BUTTONS = 8          # one row each; more would bury the chat
+ISO_TRIP_KOHM = 50.0     # same limit as the watchdog: below it the inverter does not start
+
+
+def explained_by_insulation(alert: dict, inverters: list, quiet: set) -> bool:
+    """True when a Logger4000 "stopped" message says nothing new: every inverter it names has its
+    insulation below the limit, which the watchdog already reports as GUASTO ISOLAMENTO.
+    `quiet` holds the inverters whose "stopped" was held back, so their "resolved" is held back too."""
+    ids = set(alert.get("inverters") or [])
+    if alert.get("kind") != "stopped" or not ids:
+        return False
+    if alert.get("type") == "resolved":
+        held = ids <= quiet
+    else:
+        low = {i.get("id") for i in inverters
+               if i.get("insulation_kohm") is not None and i["insulation_kohm"] < ISO_TRIP_KOHM}
+        held = ids <= low
+    quiet -= ids
+    if held and alert.get("type") != "resolved":
+        quiet |= ids
+    return held
 
 
 def _db() -> sqlite3.Connection:

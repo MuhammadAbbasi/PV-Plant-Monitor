@@ -71,7 +71,24 @@ def test_sensors():
     assert sensor_issues({col("JB1_POA-1"): at([150] * 8), col("JB3_POA-3"): at([100] * 8)}) == {}   # weak light
 
 
+def test_one_cause_one_message():
+    from tg_mute import explained_by_insulation as same
+    inv = [{"id": "TX1-INV03", "insulation_kohm": 36.0}, {"id": "TX1-INV08", "insulation_kohm": 49.0},
+           {"id": "TX2-INV09", "insulation_kohm": 80.0}, {"id": "TX2-INV10", "insulation_kohm": None}]
+    stop = lambda *ids, type="problem", kind="stopped": {"kind": kind, "type": type, "inverters": list(ids)}
+    quiet = set()
+    assert same(stop("TX1-INV03", "TX1-INV08"), inv, quiet) and quiet == {"TX1-INV03", "TX1-INV08"}   # 31 Dec 2026
+    assert same(stop("TX1-INV03", type="reminder"), inv, quiet)
+    assert same(stop("TX1-INV03", "TX1-INV08", type="resolved"), inv, quiet) and quiet == set()      # its "resolved" too
+    assert not same(stop("TX2-INV09"), inv, quiet)                       # stopped with good insulation: sent
+    assert not same(stop("TX2-INV10"), inv, quiet)                       # no insulation value: sent
+    assert not same(stop("TX1-INV03", "TX2-INV09"), inv, quiet) and quiet == set()   # mixed: sent whole
+    assert not same(stop("TX2-INV09", type="resolved"), inv, quiet)      # was announced, so is its "resolved"
+    assert not same(stop("TX1-INV03", kind="limit"), inv, quiet)         # the power limit is another matter
+
+
 if __name__ == "__main__":
+    test_one_cause_one_message()
     test_sensors()
     test_sky()
     test_settle()
