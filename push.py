@@ -31,6 +31,8 @@ RELAY_DELAYS = (0, 30, 120)                             # seconds before each tr
 MAX_BODY = 1000            # FCM caps a data message at 4 KB
 QUIET_S = 8 * 3600         # one "critical" and one "no longer critical" push per alert in this time: an alarm that
                            # clears and trips again is already known to whoever is working on it
+FAMILY_QUIET_S = 3600      # one push an hour per kind of alarm and cabin: six inverters of TX1 going low one reading
+                           # after the other are one event, not six
 SETTLE_S = 600             # same rule as Telegram (processor_watchdog_final._tg_settled): these alarms must stay
 SETTLING = (("SUB_OFFLINE_", "DC_", "PLANT_LINK_", "ISO_"), ("_COMMS_LOST", "_LOW_AC", "_LOW_PR"))   # active 10 minutes first
 DEBOUNCED = ("ac_drop", "plant_outage", "cabin_offline")   # categories Telegram holds until crit_passes is reached
@@ -64,11 +66,17 @@ def _db() -> sqlite3.Connection:
     return con
 
 
-def _announced(plant: str, kind: str, now: float) -> set[str]:
-    """Alert ids that already got a push of this kind within QUIET_S."""
+def _announced(plant: str, kind: str, now: float, window: float = QUIET_S) -> set[str]:
+    """Alert ids that already got a push of this kind within the window."""
     with closing(_db()) as con:
         return {row[0] for row in con.execute(
-            "SELECT alert_id FROM announced WHERE plant = ? AND kind = ? AND at > ?", (plant, kind, now - QUIET_S))}
+            "SELECT alert_id FROM announced WHERE plant = ? AND kind = ? AND at > ?", (plant, kind, now - window))}
+
+
+def _family(label: str) -> str:
+    """'INV TX1-04 · POTENZA AC CRITICA' -> 'POTENZA AC CRITICA|TX1': the kind of alarm and the cabin."""
+    cabin = re.search(r"TX\d+", label)
+    return f"{label.rsplit(' · ', 1)[-1]}|{cabin.group(0) if cabin else ''}"
 
 
 def _announce(plant: str, kind: str, ids: list[str], now: float) -> None:
@@ -277,15 +285,22 @@ def _sync(plant: str, red: dict[str, dict], unconfirmed: set[str], now: float, c
     # Before sending, save the timers only. A new alert is recorded, and a cleared one forgotten,
     # after its own message went out, so a failure is retried next cycle and nothing else repeats.
     record([i for i in state if i not in new], state)
-    cleared = [{"id": i, "type": titles[i]} for i in recovered]
-    for ids, messages in ((new, build_messages(plant, [red[i] for i in new], [])),
-                          (recovered, build_messages(plant, [], cleared))):
-        groups = [ids] if len(messages) == 1 else [[i] for i in ids]
-        for group, data in zip(groups, messages):
-            if not _deliver(data):
-                continue
-            _announce(plant, data["kind"], group, now)
-            if data["kind"] == "critical":
+    for kind, ids in (("critical", new), ("recovered", recovered)):
+        rung = _announced(plant, "family:" + kind, now, FAMILY_QUIET_S)
+        families: dict[str, list[str]] = {}
+        for i in ids:
+            families.setdefault(_family(titles[i]), []).append(i)
+        for family, group in families.items():
+            if family not in rung:           # else: this kind of alarm in this cabin rang within the hour; shown, not rung
+                if kind == "critical":
+                    data = build_messages(plant, [red[i] for i in group], [], group_over=1)[0]
+                else:
+                    data = build_messages(plant, [], [{"id": i, "type": titles[i]} for i in group], group_over=1)[0]
+                if not _deliver(data):
+                    continue
+                _announce(plant, "family:" + kind, [family], now)
+            _announce(plant, kind, group, now)
+            if kind == "critical":
                 record(group, state)
             else:
                 with closing(_db()) as con, con:
@@ -321,6 +336,7 @@ def sync_alerts(plant: str, active: list[dict], can_recover: bool = True, req_pa
                 required = min(10, required)             # same clamp as the watchdog
             unconfirmed = {aid for aid, a in red.items()
                            if a.get("pref_category") in DEBOUNCED and int(a.get("crit_passes", 0)) < required}
+        unconfirmed |= {aid for aid, a in red.items() if a.get("starting_after_iso")}   # restarting: Telegram waits too
         for aid, a in red.items():                   # too young: wait, like Telegram does
             if aid.startswith(SETTLING[0]) or aid.endswith(SETTLING[1]):
                 try:

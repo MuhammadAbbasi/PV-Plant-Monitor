@@ -2265,8 +2265,10 @@ def _evaluate_alarms(date_str, settings, macro_health, inverter_health, plant_dr
             )
             # one cause, one message: with the insulation below the limit the inverter does not start,
             # and GUASTO ISOLAMENTO (below) says it is stopped; once it clears the inverter needs time
+            alarm.pop("starting_after_iso", None)
             if starting_after_iso(inv_id, h.get("iso_v")):
                 ready_for_tg = False
+                alarm["starting_after_iso"] = True      # push.py holds it back the same way
             if ready_for_tg and should_alert(ac_cat, "telegram") and should_send_tg(alarm):
                 if ac_fault_kind == "derated":
                     pct = int(round((ac_ratio or 0) * 100))

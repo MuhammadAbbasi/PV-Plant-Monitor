@@ -151,9 +151,9 @@ def test_power_limit_same_problem_once():
 def test_failed_send_is_retried_and_others_are_not_repeated():
     with Rig() as r:
         r.fail = {"B"}
-        r.sync([A, dict(A, id="B")])
+        r.sync([A, dict(A, id="B", type="DC CRITICO")])
         r.fail = set()
-        r.sync([A, dict(A, id="B")])
+        r.sync([A, dict(A, id="B", type="DC CRITICO")])
         assert r.sent == [("critical", "A"), ("critical", "B")]
         r.sync([])
         r.fail = {"A"}; r.sync([], later=1800)                       # cleared message fails too
@@ -177,8 +177,30 @@ def test_more_than_five_new_is_one_grouped_message():
         assert r.sent == [("critical", "")] and r.last["title"] == "Plant 1 · 6 critical alerts"
 
 
+def test_one_cabin_one_kind_rings_once_an_hour():
+    low = lambda n: dict(A, id=f"TX1-{n:02d}_LOW_AC", inverter=f"INV TX1-{n:02d}", type="POTENZA AC CRITICA")
+    with Rig() as r:                                                 # 31 Dec 2026, 08:43-08:52: six pushes
+        r.sync([low(12)])
+        r.sync([low(12), low(4), low(7), low(10), low(11)], later=300)
+        r.sync([low(12), low(4), low(7), low(10), low(11), low(9)], later=300)
+        assert r.sent == [("critical", "TX1-12_LOW_AC")]
+        six = [low(n) for n in (12, 4, 7, 10, 11, 9)]
+        tx2 = dict(low(3), inverter="INV TX2-03", id="TX2-03_LOW_AC")
+        r.sync(six + [tx2])                                                            # another cabin rings
+        assert r.sent[-1] == ("critical", "TX2-03_LOW_AC") and len(r.sent) == 2
+        r.sync(six + [tx2, low(1), low(2)], later=push.FAMILY_QUIET_S)                 # an hour on: one message for two
+        assert r.sent[-1] == ("critical", "") and r.last["title"] == "Plant 1 \u00b7 2 critical alerts" and len(r.sent) == 3
+        r.sync([]); r.sync([], later=1800)                                             # all clear: one message per cabin
+        assert [k for k, _ in r.sent[3:]] == ["recovered", "recovered"]
+    with Rig() as r:                                                 # restarting after an insulation fault: held
+        r.sync([dict(A, starting_after_iso=True)])
+        assert r.sent == []
+        r.sync([A])
+        assert r.sent == [("critical", "A")]
+
+
 def test_unconfirmed_alarms_wait():
-    low = dict(A, pref_category="ac_drop", crit_passes=1)
+    low = dict(A, type="POTENZA AC CRITICA", pref_category="ac_drop", crit_passes=1)
     trip = dict(A, id="S", pref_category="inverter_trip", crit_passes=1)
     with Rig() as r:
         r.sync([low, trip], req_passes=2)
