@@ -37,6 +37,7 @@ import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
@@ -228,7 +229,8 @@ private fun App(session: Session, cache: PollCache, pending: String?, onOpened: 
         val openPlant: (String) -> Unit = { id -> if (id.isNotBlank()) nav.navigate("plant/$id") }
 
         Scaffold(
-            modifier = Modifier.ambient(), containerColor = Color.Transparent,      // the bars and the cards are glass over one backdrop
+            modifier = Modifier.ambient(), containerColor = Color.Transparent,
+            contentColor = MaterialTheme.colorScheme.onBackground,   // without it, text outside a card is black
             topBar = {
                 if (!signedIn || chartFullScreen) return@Scaffold
                 TopAppBar(

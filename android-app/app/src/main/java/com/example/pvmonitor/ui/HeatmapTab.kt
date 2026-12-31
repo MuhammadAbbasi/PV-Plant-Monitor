@@ -20,6 +20,7 @@ import androidx.compose.material3.AssistChip
 import androidx.compose.material3.FilterChip
 import com.example.pvmonitor.logic.heatTop
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.graphics.Color
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -115,7 +116,7 @@ internal fun HeatmapTab(
     }
     page(false)
     if (full) Dialog(onDismissRequest = { full = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(Modifier.fillMaxSize()) { page(true) }
+        Surface(Modifier.fillMaxSize().ambient(), color = Color.Transparent, contentColor = MaterialTheme.colorScheme.onBackground) { page(true) }
     }
 }
 

@@ -130,7 +130,7 @@ internal fun MapTab(api: Api, plantId: String) {
             )
             if (view != null) FilledTonalButton(onClick = { view = null }, Modifier.align(Alignment.TopEnd).padding(8.dp)) { Text("Whole plant") }
         }
-        Surface(tonalElevation = 2.dp) {
+        Surface(color = Color.Transparent) {
             Box(Modifier.fillMaxWidth().heightIn(max = 260.dp)) {
                 if (item != null) Detail(item) { picked = null }
                 else FaultList(map, category) { picked = keyOf(it); view = (view ?: fit(map, width, height)).on(it, map, width, height) }

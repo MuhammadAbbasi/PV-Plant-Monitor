@@ -115,35 +115,35 @@ val warningTint: Color @Composable get() = if (isSystemInDarkTheme()) WarningAmb
 fun mutedOn(dimmed: Boolean): Color =
     if (dimmed) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
 
-// Every role that shows is set: the ones left out are Material's purple. Indigo, with neutrals leaning the same way.
+// Every role that shows is set: the ones left out are Material's purple. Green, with neutrals leaning the same way.
 private val LightColors = lightColorScheme(
-    primary = Color(0xFF2F4BC9), // about 7:1 on white, so indigo text and links stay readable on cards
+    primary = Color(0xFF1B6B3A), // about 6.5:1 on white, so green text and links stay readable on cards
     onPrimary = Color.White,
-    primaryContainer = Color(0xFFDDE2FF), onPrimaryContainer = Color(0xFF0B1A66),
-    secondary = Color(0xFF4A5272), onSecondary = Color.White,
-    secondaryContainer = Color(0xFFDCE0F7), onSecondaryContainer = Color(0xFF151B33),
+    primaryContainer = Color(0xFFCFEFD8), onPrimaryContainer = Color(0xFF00210F),
+    secondary = Color(0xFF4A6351), onSecondary = Color.White,
+    secondaryContainer = Color(0xFFD7EBDB), onSecondaryContainer = Color(0xFF0F2015),
     tertiary = Color(0xFFC2338F), onTertiary = Color.White,
-    background = Color(0xFFF2F3FA), onBackground = Color(0xFF181A22),
-    surface = Color(0xFFF2F3FA), onSurface = Color(0xFF181A22),
-    surfaceVariant = Color(0xFFDEE0EC), onSurfaceVariant = Color(0xFF454856),
-    surfaceTint = Color(0xFF2F4BC9),
-    surfaceContainerLowest = Color(0xFFFBFBFF), surfaceContainerLow = Color(0xFFFBFBFF),
-    surfaceContainer = Color(0xFFE8EAF4), surfaceContainerHigh = Color(0xFFF8F8FD), surfaceContainerHighest = Color(0xFFE0E2EE),
-    outline = Color(0xFF6C7087), outlineVariant = Color(0xFFC9CCDA),
+    background = Color(0xFFF1F6F2), onBackground = Color(0xFF161D18),
+    surface = Color(0xFFF1F6F2), onSurface = Color(0xFF161D18),
+    surfaceVariant = Color(0xFFDBE5DD), onSurfaceVariant = Color(0xFF414A43),
+    surfaceTint = Color(0xFF1B6B3A),
+    surfaceContainerLowest = Color(0xFFFAFDFA), surfaceContainerLow = Color(0xFFFAFDFA),
+    surfaceContainer = Color(0xFFE6EEE8), surfaceContainerHigh = Color(0xFFF6FAF7), surfaceContainerHighest = Color(0xFFDEE7E0),
+    outline = Color(0xFF6B776E), outlineVariant = Color(0xFFC4CFC7),
 )
 private val DarkColors = darkColorScheme(
-    primary = Color(0xFFB6C4FF), onPrimary = Color(0xFF0D2078),
-    primaryContainer = Color(0xFF283A8F), onPrimaryContainer = Color(0xFFDDE2FF),
-    secondary = Color(0xFFC0C5DD), onSecondary = Color(0xFF2A2F45),
-    secondaryContainer = Color(0xFF363D5E), onSecondaryContainer = Color(0xFFDCE0F7),
+    primary = Color(0xFF8EDBA6), onPrimary = Color(0xFF003919),
+    primaryContainer = Color(0xFF1F5132), onPrimaryContainer = Color(0xFFC6F2D2),
+    secondary = Color(0xFFB9CCBC), onSecondary = Color(0xFF243528),
+    secondaryContainer = Color(0xFF2C4534), onSecondaryContainer = Color(0xFFD5E8D8),
     tertiary = Color(0xFFF28CC8), onTertiary = Color(0xFF5A0E40),
-    background = Color(0xFF0F1118), onBackground = Color(0xFFE3E4EE),
-    surface = Color(0xFF0F1118), onSurface = Color(0xFFE3E4EE),
-    surfaceVariant = Color(0xFF3A3E4E), onSurfaceVariant = Color(0xFFC2C5D4),
-    surfaceTint = Color(0xFFB6C4FF),
-    surfaceContainerLowest = Color(0xFF0A0C12), surfaceContainerLow = Color(0xFF1A1D27),
-    surfaceContainer = Color(0xFF171A23), surfaceContainerHigh = Color(0xFF262A36), surfaceContainerHighest = Color(0xFF343847),
-    outline = Color(0xFF8E91A3), outlineVariant = Color(0xFF42465A),
+    background = Color(0xFF0C1410), onBackground = Color(0xFFE6ECE7),
+    surface = Color(0xFF0C1410), onSurface = Color(0xFFE6ECE7),
+    surfaceVariant = Color(0xFF36423A), onSurfaceVariant = Color(0xFFC3CEC6),
+    surfaceTint = Color(0xFF8EDBA6),
+    surfaceContainerLowest = Color(0xFF070D0A), surfaceContainerLow = Color(0xFF151F19),
+    surfaceContainer = Color(0xFF131C17), surfaceContainerHigh = Color(0xFF202C25), surfaceContainerHighest = Color(0xFF2D3A32),
+    outline = Color(0xFF89958C), outlineVariant = Color(0xFF3D4A41),
 )
 
 /** Lines that share a graph: fixed hues that stay apart from the status colours. Indigo, magenta, teal, violet, sky, slate. */
@@ -201,9 +201,9 @@ fun GetTheme(content: @Composable () -> Unit) {
 fun Modifier.ambient(): Modifier {
     val dark = isSystemInDarkTheme()
     val base = MaterialTheme.colorScheme.background
-    // indigo, violet, teal: muted, and faint enough that text on a card keeps well over 4.5:1
-    val pools = if (dark) listOf(Color(0x524F63D9), Color(0x3D8E4FB8), Color(0x332E8C8C))
-    else listOf(Color(0x3D8FA0F5), Color(0x2EC79AE6), Color(0x2E7FCFC8))
+    // green, teal, a touch of sunlit olive: muted, and faint enough that text on a card keeps well over 4.5:1
+    val pools = if (dark) listOf(Color(0x4D2F9E5B), Color(0x331F8A8A), Color(0x2E7FA83A))
+    else listOf(Color(0x3D8FD9A8), Color(0x2E8FD0D0), Color(0x2ECFE39A))
     return drawBehind {
         drawRect(base)
         fun pool(color: Color, x: Float, y: Float, reach: Float) {
@@ -221,7 +221,7 @@ fun Modifier.ambient(): Modifier {
 @Composable
 fun glassBorder(): BorderStroke = BorderStroke(1.dp, Brush.verticalGradient(
     if (isSystemInDarkTheme()) listOf(Color.White.copy(alpha = 0.25f), Color.White.copy(alpha = 0.05f))
-    else listOf(Color.White, Color(0xFF2F4BC9).copy(alpha = 0.14f)),
+    else listOf(Color.White, Color(0xFF1B6B3A).copy(alpha = 0.14f)),
 ))
 
 // ---- polling ----
@@ -444,10 +444,9 @@ fun AgeChip(ageS: Long?, state: String) {
         shape = MaterialTheme.shapes.small,
         color = when {
             stale -> WarningAmber
-            night -> NoDataGrey
             else -> MaterialTheme.colorScheme.surfaceVariant
         },
-        contentColor = if (stale || night) Color.Black else MaterialTheme.colorScheme.onSurfaceVariant,
+        contentColor = if (stale) Color.Black else MaterialTheme.colorScheme.onSurfaceVariant,
     ) {
         Row(Modifier.padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             if (stale) Icon(Icons.Filled.Warning, "Old data", Modifier.padding(end = 4.dp).size(14.dp))

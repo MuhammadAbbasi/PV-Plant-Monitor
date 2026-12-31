@@ -31,6 +31,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.graphics.Color
 import androidx.compose.material3.PrimaryScrollableTabRow
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
@@ -178,7 +179,7 @@ fun PlantScreen(plantId: String, nav: NavController, api: Api, plants: Loaded<Pl
     }
 
     Column(Modifier.fillMaxSize()) {
-        PrimaryScrollableTabRow(selectedTabIndex = tabs.indexOf(tab).coerceAtLeast(0), edgePadding = 0.dp) {
+        PrimaryScrollableTabRow(selectedTabIndex = tabs.indexOf(tab).coerceAtLeast(0), edgePadding = 0.dp, containerColor = Color.Transparent) {
             for (name in tabs) Tab(
                 selected = tab == name, onClick = { tab = name }, text = { Text(name) },
                 selectedContentColor = MaterialTheme.colorScheme.primary,
