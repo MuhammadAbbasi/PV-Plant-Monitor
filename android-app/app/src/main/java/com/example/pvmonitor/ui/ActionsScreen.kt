@@ -634,7 +634,12 @@ fun PlanDialog(
                         // Beside each name what stands in its way: the work that holds it next, a calibration that is over by then.
                         val onDay = day ?: today.toString()
                         MultiPick("Equipment", (equipment + tools).distinct().map { name ->
-                            val held = setup?.bookings?.get(name)?.firstOrNull()?.let { "booked ${clock(it.start).orEmpty()}" }
+                            // With a day chosen: when it is taken that day. Without: the days it is taken, soonest first.
+                            val all = setup?.bookings?.get(name).orEmpty()
+                            val held = if (day != null) all.filter { it.start.take(10) <= onDay && onDay <= it.end.take(10) }
+                                .joinToString(", ") { "${it.start.drop(11)} to ${it.end.drop(11)}" }.takeIf { it.isNotEmpty() }?.let { "taken that day $it" }
+                            else all.map { LocalDate.parse(it.start.take(10)).format(DateTimeFormatter.ofPattern("d MMM", Locale.US)) }.distinct()
+                                .takeIf { it.isNotEmpty() }?.let { days -> "taken " + days.take(4).joinToString(", ") + if (days.size > 4) " and more" else "" }
                             val late = setup?.equipmentInfo?.get(name)?.calDue?.takeIf { it.isNotEmpty() && it < onDay }?.let { "calibration expired" }
                             name to listOfNotNull(name, held, late).joinToString(" · ")
                         }, tools, { tools = it }, empty = "None")
