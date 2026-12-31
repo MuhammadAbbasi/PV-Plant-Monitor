@@ -79,6 +79,8 @@ import com.example.pvmonitor.data.WorkSetup
 import com.example.pvmonitor.logic.clock
 import com.example.pvmonitor.logic.groupAlerts
 import com.example.pvmonitor.logic.identity
+import com.example.pvmonitor.logic.alertLines
+import com.example.pvmonitor.logic.infoGroups
 import com.example.pvmonitor.logic.inverterRanges
 import com.example.pvmonitor.logic.kindOfTask
 import com.example.pvmonitor.logic.open
@@ -245,7 +247,7 @@ fun ActionsScreen(alerts: Loaded<AlertsResponse>, api: Api, plants: List<String>
         fun inWork(group: List<Alert>) = work.any { w -> group.any { it.plant == w.plant && it.id == w.alert?.id } }
 
         fun alertSection(cls: String, title: String) {
-            val groups = groupAlerts(open.filter { it.cls == cls })
+            val groups = infoGroups(open.filter { it.cls == cls })   // one card per plant and kind of problem
             if (groups.isEmpty()) return
             item(key = cls) { Text("$title · ${groups.size}", style = MaterialTheme.typography.titleMedium) }
             for (g in groups) item(key = identity(g.first())) {
@@ -485,12 +487,16 @@ fun PlanDialog(
     val scope = rememberCoroutineScope()
     var title by rememberSaveable {
         mutableStateOf(first?.let {
-            listOfNotNull(if (about.size == 1) it.inverter else "${about.size} inverters", it.type.replace('_', ' ').lowercase().replaceFirstChar { c -> c.uppercase() })
+            listOfNotNull(if (about.size == 1) it.inverter else about.mapNotNull { a -> a.inverter }.distinct().size.let { n -> if (n > 1) "$n inverters" else "${about.size} alerts" }, it.type.replace('_', ' ').lowercase().replaceFirstChar { c -> c.uppercase() })
                 .joinToString(" · ")
         } ?: if (tasks.isNotEmpty()) "Maintenance visit" else "")
     }
     var priority by rememberSaveable { mutableStateOf<String?>(null) }   // the contract's class of a fault
-    var detail by rememberSaveable { mutableStateOf(if (about.size > 1) inverterRanges(about.mapNotNull { it.inverter }) else "") }
+    var detail by rememberSaveable { mutableStateOf(when {
+        about.size < 2 -> ""
+        about.all { it.message == first?.message && it.tripTime == first?.tripTime } -> inverterRanges(about.mapNotNull { it.inverter })
+        else -> alertLines(about).joinToString("\n").take(1000)   // every alert of the card with its time
+    }) }
     var plant by rememberSaveable { mutableStateOf(first?.plant ?: tasksPlant?.takeIf { tasks.isNotEmpty() } ?: plants.firstOrNull().orEmpty()) }
     var day by rememberSaveable { mutableStateOf<String?>(null) }   // ISO date; none: no time set
     var from by rememberSaveable { mutableStateOf("") }             // HH:mm

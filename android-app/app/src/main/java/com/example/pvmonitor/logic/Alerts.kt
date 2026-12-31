@@ -39,6 +39,11 @@ fun groupAlerts(alerts: List<Alert>): List<List<Alert>> =
     alerts.groupBy { listOf(it.plant, it.origin, it.type, it.severity, it.tripTime, it.recoveryTime, it.message, it.inverter == null) }
         .values.flatMap { same -> if (same.first().inverter != null) listOf(same) else same.map(::listOf) }
 
+/** One line per alert of a merged card, oldest first: "TX1-INV04 · 08:12 · what it says". */
+fun alertLines(alerts: List<Alert>): List<String> = alerts.sortedBy { it.tripTime.orEmpty() }.map { a ->
+    listOfNotNull(a.inverter, clock(a.tripTime), plain(a.message).takeIf { it.isNotBlank() }).joinToString(" · ")
+}
+
 private val NUMBERED = Regex("""^(.*?)(\d+)$""")
 
 /** "TX3-INV01 – TX3-INV12" for three or more consecutive numbers; other names are listed. */

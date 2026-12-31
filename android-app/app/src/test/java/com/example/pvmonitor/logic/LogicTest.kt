@@ -6,6 +6,7 @@ import com.example.pvmonitor.data.AlertsResponse
 import com.example.pvmonitor.data.Plant
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class LogicTest {
@@ -171,6 +172,19 @@ class LogicTest {
         assertEquals(listOf(12, 1, 1, 1), groups.map { it.size })
         assertEquals("TX3-INV01 – TX3-INV12", inverterRanges(groups[0].mapNotNull { it.inverter }))
         assertEquals("A1, A2, A4 – A6, B", inverterRanges(listOf("B", "A5", "A1", "A2", "A4", "A6", "A1")))
+    }
+
+    @Test fun actions_oneCardPerProblemListsEveryAlert() {
+        val low = Alert(plant = "plant1", origin = "watchdog", type = "POTENZA AC CRITICA", severity = "red", cls = "now")
+        val xs = listOf(low.copy(id = "b", inverter = "TX1-07", tripTime = "2026-12-31T08:20:00", message = "12 kW"),
+            low.copy(id = "a", inverter = "TX1-04", tripTime = "2026-12-31T08:05:00", message = "9 kW"),
+            low.copy(id = "c", inverter = "TX1-02", type = "GUASTO ISOLAMENTO", tripTime = "2026-12-31T07:00:00"))
+        val groups = infoGroups(xs)
+        assertEquals(listOf(2, 1), groups.map { it.size })
+        val lines = alertLines(groups[0])
+        assertEquals(2, lines.size)
+        assertTrue(lines[0].startsWith("TX1-04 · ") && lines[0].endsWith("08:05 · 9 kW"))
+        assertTrue(lines[1].startsWith("TX1-07 · ") && lines[1].endsWith(" · 12 kW"))
     }
 
     @Test fun alertClass_decidesLevelCountsAndGroups() {

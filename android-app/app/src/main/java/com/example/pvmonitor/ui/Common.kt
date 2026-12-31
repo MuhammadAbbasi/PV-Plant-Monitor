@@ -86,6 +86,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import com.example.pvmonitor.data.Alert
 import com.example.pvmonitor.data.ApiResult
 import com.example.pvmonitor.logic.ageLabel
+import com.example.pvmonitor.logic.alertLines
 import com.example.pvmonitor.logic.clock
 import com.example.pvmonitor.logic.inverterRanges
 import com.example.pvmonitor.logic.level
@@ -505,12 +506,16 @@ fun AlertRow(alerts: List<Alert>, openLabel: String, actions: (@Composable () ->
     val alert = alerts.first() // a group differs only by inverter, or for alerts to read also by time and value
     var expanded by rememberSaveable(alert.plant, alert.id, alert.tripTime) { mutableStateOf(false) }
     val message = remember(alerts) { if (alerts.all { it.message == alert.message }) plain(alert.message) else "" }
+    // merged from alerts raised at different times or with different readings: each one is listed when the card is open
+    val lines = remember(alerts) { if (alerts.all { it.message == alert.message && it.tripTime == alert.tripTime }) emptyList() else alertLines(alerts) }
     Card(onClick = { expanded = !expanded }, modifier = Modifier.fillMaxWidth(), colors = cardColors(), border = glassBorder()) {
         Row(Modifier.padding(start = 16.dp, top = 16.dp, end = 16.dp, bottom = if (expanded) 4.dp else 16.dp)) {
             SeverityIcon(alert.level)
             Column(Modifier.padding(start = 16.dp).weight(1f).animateContentSize()) {
                 Text(
-                    listOfNotNull(plantName(alert.plant), if (alerts.size == 1) alert.inverter else "${alerts.size} inverters").joinToString(" · "),
+                    listOfNotNull(plantName(alert.plant), alerts.mapNotNull { it.inverter }.distinct().let { inv ->
+                        when { alerts.size == 1 -> alert.inverter; inv.size > 1 -> "${inv.size} inverters"; else -> "${alerts.size} alerts" }
+                    }).joinToString(" · "),
                     style = MaterialTheme.typography.titleSmall,
                 )
                 if (alerts.size > 1) Text(inverterRanges(alerts.mapNotNull { it.inverter }), style = MaterialTheme.typography.bodySmall)
@@ -525,6 +530,10 @@ fun AlertRow(alerts: List<Alert>, openLabel: String, actions: (@Composable () ->
                         message, Modifier.padding(top = 4.dp),
                         maxLines = if (expanded) Int.MAX_VALUE else 1, overflow = TextOverflow.Ellipsis,
                     )
+                }
+                if (lines.isNotEmpty()) {
+                    if (expanded) for (line in lines) Text(line, Modifier.padding(top = 4.dp), style = MaterialTheme.typography.bodySmall)
+                    else Text("${lines.size} alerts · tap for each one", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 if (expanded) TextButton(onClick = onOpen, contentPadding = PaddingValues(0.dp)) { Text(openLabel) }
                 actions?.invoke()
