@@ -11,4 +11,5 @@ amqtt
 firebase-admin
 # sqlite3 — included in Python stdlib, no install needed
 python-docx
+reportlab
 openpyxl

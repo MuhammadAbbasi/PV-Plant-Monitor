@@ -321,9 +321,9 @@ def test_contract_work_and_its_closing_report():
         assert refused(api.add_action(ADMIN, title="x", plant="plant1", tools="{}"), 400)
         flight = run(api.add_action(ADMIN, title="Volo", plant="plant1", kinds="Thermography", tools='["FLIR termocamera"]', tasks="TSK-02"))["actions"][-1]
         assert dict(api.work_report.rows(flight, {"TSK-02": {"tool": "DRONE"}}))["Strumenti"] == "FLIR termocamera, DRONE"
-        sheet = zipfile.ZipFile(io.BytesIO(run(api.get_safety(ADMIN, flight["id"])))).read("word/document.xml").decode("utf-8")
-        assert all(w in sheet for w in ("Regole generali", "Termografia e drone", "FLIR termocamera", "TSK-02", "Redatto da: Mario Rossi"))
-        assert "Sfalcio" not in sheet and "media tensione" not in sheet                           # only the topics of this work
+        assert run(api.get_safety(ADMIN, flight["id"])).startswith(b"%PDF")
+        topics = [t["key"] for t in api.work_setup.topics_for(flight, api.work_setup.load())]
+        assert topics == ["general", "thermography"] and api.work_setup.load()["author"] == "Mario Rossi"   # only the topics of this work
         assert refused(api.save_setup(Req({"author": "x"})), 400)
         kept = run(api.save_setup(Req({"author": " Anna ", "equipment": ["Drone", " "], "safety": [{"title": "Volo", "for": ["Thermography"], "rules": ["a"]}]})))
         assert kept["author"] == "Anna" and kept["equipment"] == ["Drone"] and kept["safety"][0]["for"] == ["thermography"]

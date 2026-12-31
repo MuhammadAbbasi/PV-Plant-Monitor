@@ -1239,19 +1239,19 @@ async def add_action(request: Request, assignee: Optional[str] = None, title: Op
 
 @router.get("/actions/safety")
 async def get_safety(request: Request, id: Optional[str] = None):
-    """The safety sheet of planned work as a Word file: its rules, PPE, equipment and the checklist of its tasks."""
+    """The safety sheet of planned work as a PDF: its rules, PPE, equipment and the checklist of its tasks."""
     action = _action_for(id, _who(request))
     plant = str(action.get("plant"))
     tasks = {t["id"]: t for t in contract.load(plant)["tasks"]}
     setup = work_setup.load()
     try:
-        data = await asyncio.to_thread(work_report.build_safety, action, tasks, plant_name(plant, plant.title()),
-                                       ROOT / "db" / f"report_template_{plant}.docx", setup, work_setup.topics_for(action, setup))
+        data = await asyncio.to_thread(work_report.build_safety, action, tasks, plant_name(plant, plant.title()), setup,
+                                       work_setup.topics_for(action, setup))
     except ImportError:
-        raise HTTPException(status_code=400, detail="The server cannot write Word files yet: python-docx is not installed on it")
+        raise HTTPException(status_code=400, detail="The server cannot write PDF files yet: reportlab is not installed on it")
     day = (action.get("start") or action.get("created_at") or "")[:10].replace("-", ".")
-    return Response(data, media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                    headers={"Content-Disposition": f'attachment; filename="{day} {plant.upper()} - Scheda di sicurezza.docx"'})
+    return Response(data, media_type="application/pdf",
+                    headers={"Content-Disposition": f'attachment; filename="{day} {plant.upper()} - Scheda di sicurezza.pdf"'})
 
 
 @router.get("/setup")

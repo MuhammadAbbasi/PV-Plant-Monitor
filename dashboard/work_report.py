@@ -1,5 +1,5 @@
-"""The Word documents of one piece of work, in the layout of the reports sent to the client: the report of finished
-work, and the safety sheet with its checklists that goes to the technician before the work.
+"""The documents of one piece of work: the Word report of finished work, in the layout of the reports sent to the
+client, and the PDF safety sheet with its checklists that goes to the technician before the work.
 
 It starts from db/report_template_<plant>.docx when that exists (a copy of an official report: cover, plant overview and
 specifications are kept, its own data table is dropped) and from an empty document otherwise. Needs python-docx.
@@ -197,46 +197,86 @@ def build(action: dict, tasks: dict, plant_label: str, template: Path, photos: P
     return _bytes(doc)
 
 
-BOX = "\u2610"      # an empty box to tick by hand
+NAVY = "#1F3864"          # the blue of the reports' covers
 
 
-def build_safety(action: dict, tasks: dict, plant_label: str, template: Path, setup: dict, topics: list) -> bytes:
-    """The sheet the technician gets with the work: what and where, the safety rules and PPE of [topics], the equipment,
-    the contract tasks as a checklist and the signatures. [setup] is dashboard/work_setup's."""
+def build_safety(action: dict, tasks: dict, plant_label: str, setup: dict, topics: list) -> bytes:
+    """The PDF sheet the technician gets with the work: what and where, the safety rules and PPE of [topics], the
+    equipment, the contract tasks as a checklist and the signatures. [setup] is dashboard/work_setup's. Needs reportlab."""
+    from xml.sax.saxutils import escape
+    from reportlab.lib import colors
+    from reportlab.lib.pagesizes import A4
+    from reportlab.lib.styles import ParagraphStyle
+    from reportlab.lib.units import cm
+    from reportlab.platypus import KeepTogether, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+
+    navy, line = colors.HexColor(NAVY), colors.HexColor("#B4B4B4")
+    body = ParagraphStyle("body", fontName="Helvetica", fontSize=9, leading=11.5)
+    bold = ParagraphStyle("bold", parent=body, fontName="Helvetica-Bold")
+    head = ParagraphStyle("head", parent=bold, fontSize=11, leading=14, textColor=navy, spaceBefore=10, spaceAfter=4, keepWithNext=1)
     when = datetime.fromisoformat(action.get("start") or action.get("created_at") or datetime.now().isoformat())
-    doc = _open(template, "Scheda di sicurezza e check-list di intervento", when, setup.get("author") or "", plant_label)
-    _heading(doc, "SCHEDA DI SICUREZZA E CHECK-LIST DI INTERVENTO")
-    _table(doc, [], rows(action, tasks), [5, 11.5])
+    title = "Scheda di sicurezza e check-list di intervento"
+    width = A4[0] - 4 * cm
+    grid = [("GRID", (0, 0), (-1, -1), 0.5, line), ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+            ("TOPPADDING", (0, 0), (-1, -1), 3), ("BOTTOMPADDING", (0, 0), (-1, -1), 3)]
+
+    def text(value, style=body):
+        return Paragraph(escape(str(value or "")), style)
+
+    def box():      # an empty square to tick by hand; drawn, since the standard fonts have no such sign
+        return Table([[""]], colWidths=[0.32 * cm], rowHeights=[0.32 * cm], style=[("BOX", (0, 0), (-1, -1), 0.8, colors.black)])
+
+    def table(lines: list, widths: list, header: list | None = None, tall: float | None = None):
+        data = ([[text(h, bold) for h in header]] if header else []) + lines
+        style = grid + ([("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#E8ECF3"))] if header else [])
+        return Table(data, colWidths=[w * cm for w in widths], rowHeights=tall, repeatRows=1 if header else 0, style=TableStyle(style))
+
+    def ticks(items: list):
+        return table([[box(), text(i)] for i in items], [0.9, width / cm - 0.9])
+
+    def section(name: str, *parts):
+        return KeepTogether([Paragraph(escape(name), head), *parts])
+
+    story = [
+        Paragraph(escape(plant_label), ParagraphStyle("plant", fontName="Helvetica", fontSize=22, leading=26, textColor=navy)),
+        Paragraph(escape(title), ParagraphStyle("title", parent=bold, fontSize=13, leading=17, textColor=navy, spaceBefore=4)),
+        Paragraph(escape(f"{when.day} {MONTHS[when.month - 1]} {when.year}  -  Redatto da: {setup.get('author') or ''}"),
+                  ParagraphStyle("by", parent=body, spaceBefore=3, spaceAfter=10)),
+        table([[text(k, bold), text(v)] for k, v in rows(action, tasks)], [4.5, width / cm - 4.5]),
+    ]
     if action.get("detail"):
-        _heading(doc, "Descrizione")
-        doc.add_paragraph(action["detail"])
-    _heading(doc, "Prima di iniziare")
-    _table(doc, ["", "Controllo"], [[BOX, line] for line in (
+        story.append(section("Descrizione", text(action["detail"])))
+    story.append(section("Prima di iniziare", ticks([
         "Ho letto questa scheda e conosco i rischi dell'attività", "I DPI richiesti sono disponibili e in buono stato",
         "L'attrezzatura è controllata e idonea", "La zona di lavoro è delimitata e segnalata",
-        "Il responsabile e la sala controllo sono avvisati dell'inizio dei lavori")], [1, 15.5])
-    for topic in topics:
-        if topic["rules"]:
-            _heading(doc, topic["title"])
-            _table(doc, [], [[BOX, rule] for rule in topic["rules"]], [1, 15.5])
-    dpi = list(dict.fromkeys(d for topic in topics for d in topic["dpi"]))
+        "Il responsabile e la sala controllo sono avvisati dell'inizio dei lavori"])))
+    story += [section(t["title"], ticks(t["rules"])) for t in topics if t["rules"]]
+    dpi = list(dict.fromkeys(d for t in topics for d in t["dpi"]))
     if dpi:
-        _heading(doc, "Dispositivi di protezione individuale")
-        _table(doc, [], [[BOX, d] for d in dpi], [1, 15.5])
+        story.append(section("Dispositivi di protezione individuale", ticks(dpi)))
     ids = action.get("tasks") or []
     tools = list(dict.fromkeys((action.get("tools") or []) + sorted({tasks[i]["tool"] for i in ids if tasks.get(i, {}).get("tool")})))
     if tools:
-        _heading(doc, "Attrezzatura e strumenti")
-        _table(doc, ["", "Strumento", "Matricola / note"], [[BOX, t, ""] for t in tools], [1, 9, 6.5])
+        story.append(section("Attrezzatura e strumenti", table([[box(), text(t), ""] for t in tools], [0.9, 9, width / cm - 9.9],
+                                                               ["", "Strumento", "Matricola / note"])))
     if ids:
-        _heading(doc, "Check-list delle attività contrattuali (Allegato 2.1.33)")
-        _table(doc, ["", "Task", "Attività", "Note"], [[BOX, i, tasks.get(i, {}).get("text", ""), ""] for i in ids], [1, 1.6, 9.4, 4.5])
+        story += [Paragraph("Check-list delle attività contrattuali (Allegato 2.1.33)", head),
+                  table([[box(), text(i), text(tasks.get(i, {}).get("text")), ""] for i in ids], [0.9, 1.7, 10, width / cm - 12.6],
+                        ["", "Task", "Attività", "Note"])]
     if setup.get("emergency"):
-        _heading(doc, "Emergenza")
-        for line in setup["emergency"]:
-            doc.add_paragraph(line)
-    _heading(doc, "Firme")
-    _table(doc, ["", "Nome", "Data e ora", "Firma"],
-           [["Responsabile dei lavori", action.get("by_name") or "", "", ""], ["Tecnico incaricato", action.get("assignee_name") or "", "", ""],
-            ["Fine lavori", "", "", ""]], [4.5, 4.5, 3.5, 4])
-    return _bytes(doc)
+        story.append(section("Emergenza", *[text(e) for e in setup["emergency"]]))
+    story.append(section("Firme", table(
+        [[text("Responsabile dei lavori", bold), text(action.get("by_name")), "", ""],
+         [text("Tecnico incaricato", bold), text(action.get("assignee_name")), "", ""], [text("Fine lavori", bold), "", "", ""]],
+        [4.3, 4.3, 3.4, width / cm - 12], ["", "Nome", "Data e ora", "Firma"], tall=[None, 1.1 * cm, 1.1 * cm, 1.1 * cm])))
+
+    def page(canvas, doc):
+        canvas.setFont("Helvetica", 8)
+        canvas.setFillColor(colors.grey)
+        canvas.drawString(2 * cm, 1.2 * cm, f"{plant_label} - {title}")
+        canvas.drawRightString(A4[0] - 2 * cm, 1.2 * cm, f"Pagina {doc.page}")
+
+    out = io.BytesIO()
+    SimpleDocTemplate(out, pagesize=A4, leftMargin=2 * cm, rightMargin=2 * cm, topMargin=1.8 * cm, bottomMargin=2 * cm,
+                      title=f"{plant_label} - {title}", author=setup.get("author") or "").build(story, onFirstPage=page, onLaterPages=page)
+    return out.getvalue()
