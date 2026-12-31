@@ -124,7 +124,7 @@ private fun PersonDialog(api: Api, person: Person, onDismiss: () -> Unit, onSave
         onDismissRequest = onDismiss,
         title = { Text(if (new) "Add a person" else person.name) },
         text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 if (new) OutlinedTextField(username, { username = it.take(30) }, Modifier.fillMaxWidth(), singleLine = true,
                     label = { Text("User name") }, supportingText = { Text("What they type to sign in: small letters and digits") })
                 OutlinedTextField(name, { name = it.take(60) }, Modifier.fillMaxWidth(), singleLine = true, label = { Text("Name") })

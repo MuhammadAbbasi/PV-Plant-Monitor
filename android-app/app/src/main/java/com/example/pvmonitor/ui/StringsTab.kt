@@ -137,7 +137,7 @@ internal fun StringsTab(
                 return@ScreenList
             }
             item {
-                PlainCard(Modifier.alpha(dim), spacing = 12.dp) {
+                PlainCard(Modifier.alpha(dim), spacing = 16.dp) {
                     Text(overview.summary, style = MaterialTheme.typography.titleSmall)
                     MatrixLegend()
                     StringMatrix(overview) { chosen = it }
@@ -156,7 +156,7 @@ internal fun StringsTab(
             }
             items(overview.problems.size) {
                 val (id, s, kind) = overview.problems[it]
-                Card(onClick = { chosen = id }, modifier = Modifier.fillMaxWidth().alpha(dim), colors = cardColors()) {
+                Card(onClick = { chosen = id }, modifier = Modifier.fillMaxWidth().alpha(dim), colors = cardColors(), border = glassBorder()) {
                     Row(Modifier.heightIn(min = 48.dp).padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text("$id · MPPT ${s.mppt ?: "—"}${s.letter}", style = MaterialTheme.typography.titleSmall)
@@ -305,7 +305,7 @@ private fun StringMatrix(o: Overview, onPick: (String) -> Unit) {
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun MatrixLegend() {
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
         for ((kind, label) in listOf(
             StringClass.NORMAL to "Normal", StringClass.LOW to "Low", StringClass.ZERO to "No current",
             StringClass.NODATA to "No data", StringClass.RESERVE to "Reserve",

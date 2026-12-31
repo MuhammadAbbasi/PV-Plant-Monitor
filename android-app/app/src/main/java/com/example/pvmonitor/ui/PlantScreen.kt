@@ -166,7 +166,7 @@ fun PlantScreen(plantId: String, nav: NavController, api: Api, plants: Loaded<Pl
     BackHandler(full) { exited = true }
 
     if (full) {
-        Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.displayCutout).padding(horizontal = 12.dp)) {
+        Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.displayCutout).padding(horizontal = 16.dp)) {
             chart.error?.let { ErrorBanner(it, refreshChart) }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = { exited = true }) { Icon(Icons.Filled.Close, "Exit full screen") }
@@ -277,7 +277,7 @@ fun PlantScreen(plantId: String, nav: NavController, api: Api, plants: Loaded<Pl
                 }
             }
             item {
-                Card(onClick = { daysBack = 0; tab = "Heatmap" }, modifier = Modifier.fillMaxWidth(), colors = cardColors()) {
+                Card(onClick = { daysBack = 0; tab = "Heatmap" }, modifier = Modifier.fillMaxWidth(), colors = cardColors(), border = glassBorder()) {
                     HeatmapPreview(heatmap)
                 }
             }

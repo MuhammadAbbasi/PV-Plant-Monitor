@@ -196,7 +196,7 @@ private fun Plan(map: PlantMap, view: MapView, picked: MapItem?, category: Strin
 
 @Composable
 private fun Detail(item: MapItem, onClose: () -> Unit) {
-    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 16.dp, end = 8.dp, top = 4.dp, bottom = 12.dp)) {
+    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 16.dp, end = 8.dp, top = 4.dp, bottom = 16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Dot(item.s)
             Column(Modifier.weight(1f)) {
@@ -206,7 +206,7 @@ private fun Detail(item: MapItem, onClose: () -> Unit) {
             TextButton(onClick = onClose) { Text("Close") }
         }
         if (item.lines.isEmpty()) Text("No details for this one yet", color = MaterialTheme.colorScheme.onSurfaceVariant)
-        for (line in item.lines) Row(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        for (line in item.lines) Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             val faulty = line.s == "critical" || line.s == "warning"
             if (faulty) Dot(line.s, Modifier.padding(top = 5.dp))
             Text(plain(line.t), style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"))
@@ -233,7 +233,7 @@ private fun FaultList(map: PlantMap, category: String, onPick: (MapItem) -> Unit
         }
         items(all, key = { (if (it.w == 0.0) "i:" else "r:") + it.id }) { f ->
             Row(
-                Modifier.fillMaxWidth().clickable(onClickLabel = "Show ${f.t} on the map") { onPick(f) }.padding(vertical = 10.dp),
+                Modifier.fillMaxWidth().clickable(onClickLabel = "Show ${f.t} on the map") { onPick(f) }.padding(vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 val s = f.severity(category)

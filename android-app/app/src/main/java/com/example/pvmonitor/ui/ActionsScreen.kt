@@ -255,7 +255,7 @@ fun ActionsScreen(alerts: Loaded<AlertsResponse>, api: Api, plants: List<String>
         item(key = "work") {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text((if (me.can("plan")) "Planned work" else "My tasks") + if (work.isEmpty()) "" else " · ${work.size}",
-                    Modifier.weight(1f).padding(vertical = 12.dp), style = MaterialTheme.typography.titleMedium)
+                    Modifier.weight(1f).padding(vertical = 8.dp), style = MaterialTheme.typography.titleMedium)
                 if (me.can("plan")) TextButton(onClick = { planFor = emptyList() }) { Text("Add") }
             }
         }
@@ -277,7 +277,7 @@ fun ActionsScreen(alerts: Loaded<AlertsResponse>, api: Api, plants: List<String>
     // What is ticked stays in reach at the bottom, like a shop's basket, however far the list is scrolled.
     if (choosing && contract != null) Surface(
         Modifier.align(Alignment.BottomCenter).padding(16.dp).widthIn(max = 608.dp).fillMaxWidth(),
-        shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.primaryContainer, shadowElevation = 6.dp,
+        shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.primaryContainer, shadowElevation = 8.dp,
     ) {
         Row(Modifier.padding(start = 16.dp, top = 8.dp, end = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(if (picked.size == 1) "1 task" else "${picked.size} tasks", Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
@@ -345,7 +345,7 @@ private fun PlannedRow(
     var expanded by rememberSaveable(work.id) { mutableStateOf(false) }
     val small = MaterialTheme.typography.bodySmall
     val quiet = MaterialTheme.colorScheme.onSurfaceVariant
-    Card(onClick = { expanded = !expanded }, modifier = Modifier.fillMaxWidth(), colors = cardColors()) {
+    Card(onClick = { expanded = !expanded }, modifier = Modifier.fillMaxWidth(), colors = cardColors(), border = glassBorder()) {
         Column(Modifier.padding(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 4.dp).animateContentSize()) {
             if (work.plant.isNotBlank()) Text(plantName(work.plant), style = MaterialTheme.typography.titleSmall)
             Text(work.title, fontWeight = FontWeight.SemiBold)
@@ -587,7 +587,7 @@ fun PlanDialog(
                 }
                 HorizontalDivider()
                 error?.let { Text(it, Modifier.padding(start = 16.dp, top = 8.dp, end = 16.dp), color = MaterialTheme.colorScheme.error) }
-                Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                     Heading("What")
                     MultiPick("Kind of work", KINDS.map { it to it }, kinds, { kinds = it }, other, onOther = { other = !other })
                     if (other) OutlinedTextField(custom, { custom = it.take(30) }, Modifier.fillMaxWidth(), singleLine = true, label = { Text("Other kind of work") })

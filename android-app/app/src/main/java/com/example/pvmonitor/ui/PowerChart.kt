@@ -471,7 +471,7 @@ fun EnergyBars(days: List<EnergyDay>, modifier: Modifier = Modifier) {
         if (days.isNotEmpty()) picked.value = ((x - leftPx) / (width - leftPx) * days.size).toInt().coerceIn(0, days.size - 1)
     }
 
-    Column(modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
         EnergyReadout(days, picked)
         Spacer(
             Modifier.fillMaxWidth().weight(1f)

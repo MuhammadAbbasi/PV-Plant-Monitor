@@ -19,6 +19,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -39,6 +40,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -88,6 +90,7 @@ import com.example.pvmonitor.ui.SummaryScreen
 import com.example.pvmonitor.ui.UpdateEffects
 import com.example.pvmonitor.ui.Updater
 import com.example.pvmonitor.ui.WarningAmber
+import com.example.pvmonitor.ui.ambient
 import com.example.pvmonitor.ui.plantName
 import com.example.pvmonitor.ui.rememberPolled
 
@@ -225,9 +228,11 @@ private fun App(session: Session, cache: PollCache, pending: String?, onOpened: 
         val openPlant: (String) -> Unit = { id -> if (id.isNotBlank()) nav.navigate("plant/$id") }
 
         Scaffold(
+            modifier = Modifier.ambient(), containerColor = Color.Transparent,      // the bars and the cards are glass over one backdrop
             topBar = {
                 if (!signedIn || chartFullScreen) return@Scaffold
                 TopAppBar(
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent, scrolledContainerColor = Color.Transparent),
                     title = {
                         Text(
                             when {
@@ -302,7 +307,7 @@ private fun App(session: Session, cache: PollCache, pending: String?, onOpened: 
                 val lowPlantPage = route == PLANT_ROUTE && config.smallestScreenWidthDp < 600 &&
                     config.orientation == Configuration.ORIENTATION_LANDSCAPE
                 if (!signedIn || chartFullScreen || lowPlantPage) return@Scaffold
-                NavigationBar {
+                NavigationBar(containerColor = Color.White.copy(alpha = if (isSystemInDarkTheme()) 0.06f else 0.5f), tonalElevation = 0.dp) {
                     for ((tab, label, icon) in listOf(
                         Triple("plants", "Plants", Icons.Filled.Home),
                         Triple("actions", "Actions", Icons.Filled.Build),

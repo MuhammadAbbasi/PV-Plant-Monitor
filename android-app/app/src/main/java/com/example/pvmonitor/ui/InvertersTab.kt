@@ -137,7 +137,7 @@ private fun TableRow(
         Modifier.fillMaxWidth().clip(MaterialTheme.shapes.small)
             .background(if (picked) MaterialTheme.colorScheme.secondaryContainer else androidx.compose.ui.graphics.Color.Transparent)
             .then(if (onClick != null) Modifier.clickable(onClickLabel = "Show $id on the graph", onClick = onClick) else Modifier)
-            .padding(horizontal = 8.dp, vertical = if (header) 4.dp else 10.dp),
+            .padding(horizontal = 8.dp, vertical = if (header) 4.dp else 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1.4f)) {

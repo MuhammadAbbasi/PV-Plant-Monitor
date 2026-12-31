@@ -274,7 +274,7 @@ private fun IconLabel(icon: ImageVector, tint: androidx.compose.ui.graphics.Colo
 private fun TrackerRow(row: Row1, old: Boolean, onClick: () -> Unit) {
     val t = row.tracker
     val muted = mutedOn(old)
-    Card(onClick = onClick, modifier = Modifier.fillMaxWidth().alpha(if (old) OLD_ALPHA else 1f), colors = cardColors()) {
+    Card(onClick = onClick, modifier = Modifier.fillMaxWidth().alpha(if (old) OLD_ALPHA else 1f), colors = cardColors(), border = glassBorder()) {
         Row(Modifier.heightIn(min = 48.dp).padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(t.name, style = MaterialTheme.typography.titleSmall)

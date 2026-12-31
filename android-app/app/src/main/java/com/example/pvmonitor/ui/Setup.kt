@@ -148,7 +148,7 @@ private fun SetupDialog(api: Api, setup: WorkSetup, onDismiss: () -> Unit, onSav
                 }
                 HorizontalDivider()
                 error?.let { Text(it, Modifier.padding(start = 16.dp, top = 8.dp, end = 16.dp), color = MaterialTheme.colorScheme.error) }
-                Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                     OutlinedTextField(author, { author = it.take(80) }, Modifier.fillMaxWidth(), singleLine = true, label = { Text("Documents signed by") })
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("Equipment", Modifier.weight(1f), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)

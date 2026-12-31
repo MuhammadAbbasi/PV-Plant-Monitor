@@ -85,8 +85,8 @@ internal fun LazyListScope.contractItems(contract: Contract, picked: Set<String>
 private fun ContractRow(task: ContractTask, picked: Boolean, onClick: () -> Unit) {
     val small = MaterialTheme.typography.bodySmall
     val quiet = MaterialTheme.colorScheme.onSurfaceVariant
-    Card(onClick = onClick, modifier = Modifier.fillMaxWidth(), colors = cardColors()) {
-        Row(Modifier.padding(start = 16.dp, top = 12.dp, bottom = 12.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+    Card(onClick = onClick, modifier = Modifier.fillMaxWidth(), colors = cardColors(), border = glassBorder()) {
+        Row(Modifier.padding(start = 16.dp, top = 8.dp, bottom = 8.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(listOf(task.id, task.freq, task.company).filter { it.isNotBlank() }.joinToString(" · "),
                     style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
@@ -167,7 +167,7 @@ internal fun CloseDialog(work: PlannedAction, tasks: Map<String, ContractTask>, 
         onDismissRequest = onDismiss,
         title = { Text("Close work") },
         text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 for (id in work.tasks) Column {
                     Text("$id · ${tasks[id]?.text.orEmpty()}", maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
                     val now = status[id] ?: STATUSES[0].first

@@ -8,6 +8,7 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -43,6 +44,7 @@ import androidx.compose.material3.ProvideTextStyle
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
@@ -57,6 +59,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
@@ -73,6 +78,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -161,13 +167,62 @@ fun MutedOn(dimmed: Boolean, content: @Composable () -> Unit) {
     MaterialTheme(if (dimmed) colors.copy(onSurfaceVariant = colors.onSurface) else colors) { ProvideTextStyle(text, content) }
 }
 
+// Four sizes only, so a screen reads in levels: hero 28, section 18, body 14, caption 12.
+private val Type = Typography().let { t ->
+    fun TextStyle.at(size: Int, line: Int, weight: FontWeight) =
+        copy(fontSize = size.sp, lineHeight = line.sp, fontWeight = weight, letterSpacing = 0.sp)
+    val hero: (TextStyle) -> TextStyle = { it.at(28, 36, FontWeight.Bold) }
+    val caption: (TextStyle) -> TextStyle = { it.at(12, 16, FontWeight.Medium) }
+    t.copy(
+        displayLarge = hero(t.displayLarge), displayMedium = hero(t.displayMedium), displaySmall = hero(t.displaySmall),
+        headlineLarge = hero(t.headlineLarge), headlineMedium = hero(t.headlineMedium), headlineSmall = hero(t.headlineSmall),
+        titleLarge = t.titleLarge.at(18, 24, FontWeight.SemiBold), titleMedium = t.titleMedium.at(18, 24, FontWeight.SemiBold),
+        titleSmall = t.titleSmall.at(14, 20, FontWeight.SemiBold),
+        bodyLarge = t.bodyLarge.at(14, 20, FontWeight.Normal), bodyMedium = t.bodyMedium.at(14, 20, FontWeight.Normal),
+        labelLarge = t.labelLarge.at(14, 20, FontWeight.Medium),
+        bodySmall = caption(t.bodySmall), labelMedium = caption(t.labelMedium), labelSmall = caption(t.labelSmall),
+    )
+}
+
 @Composable
 fun GetTheme(content: @Composable () -> Unit) {
     MaterialTheme(
         colorScheme = if (isSystemInDarkTheme()) DarkColors else LightColors,
+        typography = Type,
         content = content,
     )
 }
+
+/**
+ * What the glass cards sit on: the background colour with three soft pools of light that show through them.
+ * The pools are radial gradients, soft by nature, so nothing has to be blurred and nothing is redrawn while scrolling.
+ */
+@Composable
+fun Modifier.ambient(): Modifier {
+    val dark = isSystemInDarkTheme()
+    val base = MaterialTheme.colorScheme.background
+    // indigo, violet, teal: muted, and faint enough that text on a card keeps well over 4.5:1
+    val pools = if (dark) listOf(Color(0x524F63D9), Color(0x3D8E4FB8), Color(0x332E8C8C))
+    else listOf(Color(0x3D8FA0F5), Color(0x2EC79AE6), Color(0x2E7FCFC8))
+    return drawBehind {
+        drawRect(base)
+        fun pool(color: Color, x: Float, y: Float, reach: Float) {
+            val centre = Offset(size.width * x, size.height * y)
+            val radius = size.maxDimension * reach
+            drawCircle(Brush.radialGradient(listOf(color, Color.Transparent), centre, radius), radius, centre)
+        }
+        pool(pools[0], 0.05f, 0.06f, 0.55f)
+        pool(pools[1], 1.0f, 0.42f, 0.5f)
+        pool(pools[2], 0.15f, 1.0f, 0.5f)
+    }
+}
+
+/** The edge of a glass card: light catching the top, fading down. */
+@Composable
+fun glassBorder(): BorderStroke = BorderStroke(1.dp, Brush.verticalGradient(
+    if (isSystemInDarkTheme()) listOf(Color.White.copy(alpha = 0.25f), Color.White.copy(alpha = 0.05f))
+    else listOf(Color.White, Color(0xFF2F4BC9).copy(alpha = 0.14f)),
+))
 
 // ---- polling ----
 
@@ -281,12 +336,16 @@ fun ScreenList(
 }
 
 @Composable
-fun cardColors() = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
+fun cardColors() = CardDefaults.cardColors(
+    // glass: a thin white film over the backdrop in the dark, frosted white in the light
+    containerColor = Color.White.copy(alpha = if (isSystemInDarkTheme()) 0.10f else 0.72f),
+    contentColor = MaterialTheme.colorScheme.onSurface,
+)
 
 /** The one card of the app: same colour, radius and padding everywhere. */
 @Composable
 fun PlainCard(modifier: Modifier = Modifier, spacing: Dp = 8.dp, content: @Composable ColumnScope.() -> Unit) {
-    Card(modifier.fillMaxWidth(), colors = cardColors()) {
+    Card(modifier.fillMaxWidth(), colors = cardColors(), border = glassBorder()) {
         Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(spacing), content = content)
     }
 }
@@ -447,7 +506,7 @@ fun AlertRow(alerts: List<Alert>, openLabel: String, actions: (@Composable () ->
     val alert = alerts.first() // a group differs only by inverter, or for alerts to read also by time and value
     var expanded by rememberSaveable(alert.plant, alert.id, alert.tripTime) { mutableStateOf(false) }
     val message = remember(alerts) { if (alerts.all { it.message == alert.message }) plain(alert.message) else "" }
-    Card(onClick = { expanded = !expanded }, modifier = Modifier.fillMaxWidth(), colors = cardColors()) {
+    Card(onClick = { expanded = !expanded }, modifier = Modifier.fillMaxWidth(), colors = cardColors(), border = glassBorder()) {
         Row(Modifier.padding(start = 16.dp, top = 16.dp, end = 16.dp, bottom = if (expanded) 4.dp else 16.dp)) {
             SeverityIcon(alert.level)
             Column(Modifier.padding(start = 16.dp).weight(1f).animateContentSize()) {

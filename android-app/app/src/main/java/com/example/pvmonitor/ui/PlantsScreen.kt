@@ -89,7 +89,7 @@ fun PlantCard(p: Plant, fetchedAgoS: Long, offline: Boolean, onClick: () -> Unit
     val power = p.measured(p.powerKw)
     val share = specificPower(power, p.capacityKwp)
 
-    Card(onClick = onClick, modifier = Modifier.fillMaxWidth(), colors = cardColors()) {
+    Card(onClick = onClick, modifier = Modifier.fillMaxWidth(), colors = cardColors(), border = glassBorder()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f).padding(end = 8.dp)) {
