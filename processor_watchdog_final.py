@@ -1594,6 +1594,23 @@ def _evaluate_alarms(date_str, settings, macro_health, inverter_health, plant_dr
             _tg_recent[alarm.get("id", "")] = now_dt
             count_tg(alarm)
 
+    # insulation faults that cleared a short time ago: the inverter restarts and climbs, so "below the
+    # plant median" says nothing about it yet
+    iso_cleared = {}
+    for a in historical_trail:
+        if str(a.get("id", "")).startswith("ISO_") and a.get("recovery_time"):
+            iso_cleared[a["id"]] = a["recovery_time"]
+
+    def starting_after_iso(inv_id: str, iso_val) -> bool:
+        """Insulation below the limit, back above it in this pass, or cleared within ISO_RAMP_SEC."""
+        key = f"ISO_{inv_id}"
+        if key in prev_alarm_map or iso_fault_active(iso_val, False):
+            return True
+        try:
+            return (now_dt - datetime.fromisoformat(iso_cleared[key])).total_seconds() < tg_mute.ISO_RAMP_SEC
+        except (KeyError, ValueError, TypeError):
+            return False
+
     sky_variable = bool(macro_health.get("sky_variable"))
     if sky_variable:
         logger.info("Sky: variable irradiance (passing clouds) - PR and below-median alarms on hold")
@@ -2247,8 +2264,8 @@ def _evaluate_alarms(date_str, settings, macro_health, inverter_health, plant_dr
                 ac_fault_kind == "tripped" or alarm.get("crit_passes", 0) >= req_ac_passes
             )
             # one cause, one message: with the insulation below the limit the inverter does not start,
-            # and GUASTO ISOLAMENTO (below) says it is stopped
-            if iso_fault_active(h.get("iso_v"), f"ISO_{inv_id}" in prev_alarm_map):
+            # and GUASTO ISOLAMENTO (below) says it is stopped; once it clears the inverter needs time
+            if starting_after_iso(inv_id, h.get("iso_v")):
                 ready_for_tg = False
             if ready_for_tg and should_alert(ac_cat, "telegram") and should_send_tg(alarm):
                 if ac_fault_kind == "derated":

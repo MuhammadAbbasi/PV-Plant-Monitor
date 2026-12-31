@@ -76,8 +76,11 @@ def test_one_cause_one_message():
     inv = [{"id": "TX1-INV03", "insulation_kohm": 36.0}, {"id": "TX1-INV08", "insulation_kohm": 49.0},
            {"id": "TX2-INV09", "insulation_kohm": 80.0}, {"id": "TX2-INV10", "insulation_kohm": None}]
     stop = lambda *ids, type="problem", kind="stopped": {"kind": kind, "type": type, "inverters": list(ids)}
-    quiet = set()
-    assert same(stop("TX1-INV03", "TX1-INV08"), inv, quiet) and quiet == {"TX1-INV03", "TX1-INV08"}   # 31 Dec 2026
+    from tg_mute import recently_low
+    seen, quiet = {}, set()
+    inv = recently_low(inv, seen, "2026-12-31T08:10:00")
+    assert inv == {"TX1-INV03", "TX1-INV08"}
+    assert same(stop("TX1-INV03", "TX1-INV08"), inv, quiet) and len(quiet) == 2                      # 31 Dec 2026
     assert same(stop("TX1-INV03", type="reminder"), inv, quiet)
     assert same(stop("TX1-INV03", "TX1-INV08", type="resolved"), inv, quiet) and quiet == set()      # its "resolved" too
     assert not same(stop("TX2-INV09"), inv, quiet)                       # stopped with good insulation: sent
@@ -85,6 +88,12 @@ def test_one_cause_one_message():
     assert not same(stop("TX1-INV03", "TX2-INV09"), inv, quiet) and quiet == set()   # mixed: sent whole
     assert not same(stop("TX2-INV09", type="resolved"), inv, quiet)      # was announced, so is its "resolved"
     assert not same(stop("TX1-INV03", kind="limit"), inv, quiet)         # the power limit is another matter
+    # insulation back at 08:15: the inverter climbs, "low power" is held for half an hour, then judged
+    back = [{"id": "TX1-INV03", "insulation_kohm": 70.0}]
+    assert same(stop("TX1-INV03", kind="low_power"), recently_low(back, seen, "2026-12-31T08:35:00"), quiet)
+    assert same(stop("TX1-INV03", kind="low_power", type="resolved"), set(), quiet) and quiet == set()
+    assert not same(stop("TX1-INV03", kind="low_power"), recently_low(back, seen, "2026-12-31T08:45:00"), quiet)
+    assert seen == {}
 
 
 if __name__ == "__main__":

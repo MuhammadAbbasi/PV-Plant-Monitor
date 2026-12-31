@@ -19,24 +19,36 @@ ASK_AFTER = 3
 PREFIX = "mute:"
 MAX_BUTTONS = 8          # one row each; more would bury the chat
 ISO_TRIP_KOHM = 50.0     # same limit as the watchdog: below it the inverter does not start
+ISO_RAMP_SEC = 1800      # after the insulation is back, the inverter restarts and climbs: not judged this long
 
 
-def explained_by_insulation(alert: dict, inverters: list, quiet: set) -> bool:
-    """True when a Logger4000 "stopped" message says nothing new: every inverter it names has its
-    insulation below the limit, which the watchdog already reports as GUASTO ISOLAMENTO.
-    `quiet` holds the inverters whose "stopped" was held back, so their "resolved" is held back too."""
+def recently_low(inverters: list, seen: dict, ts: str) -> set:
+    """Inverters whose insulation is below the limit now or was within ISO_RAMP_SEC.
+    `seen` (id -> time of the last low reading) is updated in place and kept between readings."""
+    from datetime import datetime
+    for i in inverters:
+        if i.get("insulation_kohm") is not None and i["insulation_kohm"] < ISO_TRIP_KOHM:
+            seen[i.get("id")] = ts
+    now = datetime.fromisoformat(ts)
+    for k in [k for k, t in seen.items() if (now - datetime.fromisoformat(t)).total_seconds() > ISO_RAMP_SEC]:
+        del seen[k]
+    return set(seen)
+
+
+def explained_by_insulation(alert: dict, low: set, quiet: set) -> bool:
+    """True when a Logger4000 "stopped" or "low power" message says nothing new: every inverter it names
+    is in `low` (insulation below the limit now or a short time ago, see recently_low), which the
+    watchdog already reports as GUASTO ISOLAMENTO; an inverter that has just restarted is still climbing.
+    `quiet` holds "kind:inverter" of the messages held back, so their "resolved" is held back too."""
     ids = set(alert.get("inverters") or [])
-    if alert.get("kind") != "stopped" or not ids:
+    kind = alert.get("kind")
+    if kind not in ("stopped", "low_power") or not ids:
         return False
-    if alert.get("type") == "resolved":
-        held = ids <= quiet
-    else:
-        low = {i.get("id") for i in inverters
-               if i.get("insulation_kohm") is not None and i["insulation_kohm"] < ISO_TRIP_KOHM}
-        held = ids <= low
-    quiet -= ids
+    keys = {f"{kind}:{i}" for i in ids}
+    held = keys <= quiet if alert.get("type") == "resolved" else ids <= low
+    quiet -= keys
     if held and alert.get("type") != "resolved":
-        quiet |= ids
+        quiet |= keys
     return held
 
 

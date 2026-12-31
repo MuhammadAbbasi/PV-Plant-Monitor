@@ -569,8 +569,14 @@ def handle_power_limit(payload):
     payload["last_alerts"] = alerts
     import tg_mute
     quiet = set(state.get("iso_quiet") or [])
-    held = [tg_mute.explained_by_insulation(a, payload.get("inverters") or [], quiet) for a in alerts]
-    state["iso_quiet"] = sorted(quiet)
+    try:
+        seen = dict(state.get("iso_low_at") or {})
+        low = tg_mute.recently_low(payload.get("inverters") or [], seen, str(ts)[:19])
+        held = [tg_mute.explained_by_insulation(a, low, quiet) for a in alerts]
+        state.update(iso_quiet=sorted(quiet), iso_low_at=seen)
+    except Exception as e:                           # never lose an alert over this
+        logging.warning(f"[POWER LIMIT] insulation check skipped: {e}")
+        held = [False] * len(alerts)
     state.update(latest=payload, received_at=now.isoformat(timespec="seconds"),
                  events=events[:POWER_LIMIT_MAX_EVENTS])
     try:
