@@ -1227,6 +1227,9 @@ async def add_action(request: Request, assignee: Optional[str] = None, title: Op
         if not isinstance(names, list):
             raise HTTPException(status_code=400, detail="Equipment not understood")
         more["tools"] = [str(t).strip()[:80] for t in names if str(t).strip()][:20]
+        taken = work_setup.clash(more["tools"], start, end, _planned())      # equipment is booked by the work that takes it
+        if taken:
+            raise HTTPException(status_code=400, detail=taken)
     if priority:
         if priority not in contract.SLA:
             raise HTTPException(status_code=400, detail="Unknown priority")
@@ -1258,7 +1261,7 @@ async def get_safety(request: Request, id: Optional[str] = None):
 async def get_setup(request: Request):
     """Who signs the documents, the equipment to choose from, the emergency numbers and the safety topics."""
     _who(request)
-    return _reply(await asyncio.to_thread(work_setup.load))
+    return _reply({**await asyncio.to_thread(work_setup.load), "bookings": work_setup.bookings(_planned())})
 
 
 @router.post("/setup")
@@ -1366,7 +1369,7 @@ async def get_report(request: Request, id: Optional[str] = None):
     try:
         data = await asyncio.to_thread(work_report.build, action, tasks, plant_name(plant, plant.title()),
                                        ROOT / "db" / f"report_template_{plant}.docx", PHOTO_DIR / action["id"],
-                                       work_setup.load()["author"])
+                                       work_setup.load()["author"], work_setup.load()["equipment_info"])
     except ImportError:
         raise HTTPException(status_code=400, detail="The server cannot write Word files yet: python-docx is not installed on it")
     name = f"{action['done_at'][:10].replace('-', '.')} {plant.upper()} - Report intervento.docx"

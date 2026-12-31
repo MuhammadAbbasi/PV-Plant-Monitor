@@ -37,8 +37,9 @@ def _hours(start, end) -> str:
     return f"{minutes // 60} h {minutes % 60:02d} min"
 
 
-def rows(action: dict, tasks: dict) -> list:
-    """The label and value lines of the summary table; lines without a value are left out."""
+def rows(action: dict, tasks: dict, info: dict | None = None) -> list:
+    """The label and value lines of the summary table; lines without a value are left out.
+    [info]: by equipment name, its serial number, printed after the name."""
     report = action.get("report") or {}
     on = action.get("on") or {}
     parts = [f"Tracker {action['trackers'][0]}-{action['trackers'][1]}"] if action.get("trackers") else []
@@ -61,7 +62,7 @@ def rows(action: dict, tasks: dict) -> list:
              ("Programmato", planned), ("Concluso", _clock(action.get("done_at"))),
              ("Tipo di manutenzione", TYPES.get(report.get("type"))), ("Origine", ORIGINS.get(report.get("origin"))),
              ("Priorità contrattuale", sla), ("Eseguito da", report.get("who")), ("Assegnato a", action.get("assignee_name")),
-             ("Pianificato da", action.get("by_name")), ("Componenti", "; ".join(parts)), ("Strumenti", ", ".join(tools)),
+             ("Pianificato da", action.get("by_name")), ("Componenti", "; ".join(parts)), ("Strumenti", ", ".join(t + (f" (S/N {(info or {})[t]['serial']})" if (info or {}).get(t, {}).get("serial") else "") for t in tools)),
              ("Fuori servizio", down), ("Spese", cost)]
     return [(k, str(v)) for k, v in lines if v]
 
@@ -168,13 +169,13 @@ def _bytes(doc) -> bytes:
     return out.getvalue()
 
 
-def build(action: dict, tasks: dict, plant_label: str, template: Path, photos: Path, author: str = "") -> bytes:
+def build(action: dict, tasks: dict, plant_label: str, template: Path, photos: Path, author: str = "", info: dict | None = None) -> bytes:
     """The report of finished work."""
     report = action.get("report") or {}
     done = datetime.fromisoformat(action.get("done_at") or datetime.now().isoformat())
     doc = _open(template, "Report di intervento", done, author, plant_label)
     _heading(doc, "REPORT DI INTERVENTO")
-    _table(doc, [], rows(action, tasks), [5, 11.5])
+    _table(doc, [], rows(action, tasks, info), [5, 11.5])
     for title, words in (("Descrizione", action.get("detail")), ("Rilievi e azioni eseguite", report.get("found")),
                          ("Analisi delle cause e azioni preventive", report.get("cause"))):
         if words:
@@ -257,8 +258,14 @@ def build_safety(action: dict, tasks: dict, plant_label: str, setup: dict, topic
     ids = action.get("tasks") or []
     tools = list(dict.fromkeys((action.get("tools") or []) + sorted({tasks[i]["tool"] for i in ids if tasks.get(i, {}).get("tool")})))
     if tools:
-        story.append(section("Attrezzatura e strumenti", table([[box(), text(t), ""] for t in tools], [0.9, 9, width / cm - 9.9],
-                                                               ["", "Strumento", "Matricola / note"])))
+        def known(tool: str) -> str:           # serial number and until when the calibration holds; said when it is over
+            one = (setup.get("equipment_info") or {}).get(tool, {})
+            due = one.get("cal_due")
+            late = " - SCADUTA" if due and due < when.strftime("%Y-%m-%d") else ""
+            return " - ".join(v for v in (f"S/N {one['serial']}" if one.get("serial") else "",
+                                          f"taratura valida fino al {datetime.fromisoformat(due).strftime('%d/%m/%Y')}{late}" if due else "") if v)
+        story.append(section("Attrezzatura e strumenti", table([[box(), text(t), text(known(t))] for t in tools], [0.9, 7.5, width / cm - 8.4],
+                                                               ["", "Strumento", "Matricola e taratura"])))
     if ids:
         story += [Paragraph("Check-list delle attività contrattuali (Allegato 2.1.33)", head),
                   table([[box(), text(i), text(tasks.get(i, {}).get("text")), ""] for i in ids], [0.9, 1.7, 10, width / cm - 12.6],

@@ -328,6 +328,18 @@ def test_contract_work_and_its_closing_report():
         kept = run(api.save_setup(Req({"author": " Anna ", "equipment": ["Drone", " "], "safety": [{"title": "Volo", "for": ["Thermography"], "rules": ["a"]}]})))
         assert kept["author"] == "Anna" and kept["equipment"] == ["Drone"] and kept["safety"][0]["for"] == ["thermography"]
         assert [t["title"] for t in api.work_setup.topics_for(flight, run(api.get_setup(ADMIN)))] == ["Volo"]
+        info = {"Drone": {"serial": " DJ-1 ", "cal_due": "2027-06-30"}, "Gone": {"serial": "x"}}
+        kept = run(api.save_setup(Req({"equipment": ["Drone"], "equipment_info": info, "safety": []})))
+        assert kept["equipment_info"] == {"Drone": {"serial": "DJ-1", "cal_due": "2027-06-30"}}      # only of what is listed
+        assert run(api.save_setup(Req({"equipment": ["Drone"], "safety": []})))["equipment_info"] == kept["equipment_info"]   # an older app
+        assert refused(api.save_setup(Req({"equipment": ["Drone"], "equipment_info": {"Drone": {"cal_due": "soon"}}, "safety": []})), 400)
+        book = lambda **when: api.add_action(ADMIN, title="Volo 2", plant="plant1", tools='["Drone"]', **when)
+        first = run(book(start="2027-01-10T08:00", end="2027-01-10T12:00"))["actions"][-1]
+        assert refused(book(start="2027-01-10T11:00", end="2027-01-10T13:00"), 400) and refused(book(start="2027-01-10T00:00"), 400)
+        run(book(start="2027-01-10T12:00", end="2027-01-10T14:00")); run(book())                     # after it, and without a time
+        held = run(api.get_setup(ADMIN))["bookings"]["Drone"]
+        assert [b["start"][11:] for b in held] == ["08:00", "12:00"] and held[0]["id"] == first["id"]
+        assert dict(api.work_report.rows(first, {}, kept["equipment_info"]))["Strumenti"] == "Drone (S/N DJ-1)"
         api.work_setup.FILE = Path(tmp) / "none.json"
         assert refused(api.close_action(Req({"down_from": "2026-12-30T10:00"}), work["id"]), 400)
         assert refused(api.close_action(Req({"cost": "a lot"}), work["id"]), 400)

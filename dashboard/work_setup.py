@@ -5,6 +5,7 @@ Kept in db/work_setup.json once an admin saves; until then the defaults below. T
 of common practice for PV maintenance, to be checked by the company's safety officer before they are relied on.
 """
 import json
+from datetime import date, datetime
 from pathlib import Path
 
 FILE = Path(__file__).resolve().parent.parent / "db" / "work_setup.json"
@@ -16,6 +17,7 @@ DEFAULT = {
         "DJI Matrice 4T (drone termico)", "FLIR termocamera", "HT PV-ISOTEST (isolamento e continuità)",
         "HT I-V600 (curve I-V)", "HT HTA102 fonometro", "HT HTA106 termoigrometro", "Multimetro / pinza amperometrica CAT III 1000 V",
     ],
+    "equipment_info": {},            # by equipment name: {"serial": ..., "cal_due": "YYYY-MM-DD" the calibration is valid until}
     "emergency": ["Numero unico di emergenza: 112"],
     "safety": [
         {"key": "general", "title": "Regole generali", "for": [],
@@ -124,7 +126,18 @@ def clean(raw) -> dict:
         topics.append({"key": str(t.get("key") or t["title"]).strip()[:40], "title": str(t["title"]).strip()[:120],
                        "for": [v.lower() for v in _lines(t.get("for") or [])], "rules": _lines(t.get("rules") or []),
                        "dpi": _lines(t.get("dpi") or [])})
-    return {"author": str(raw.get("author") or "").strip()[:80], "equipment": _lines(raw.get("equipment") or []),
+    equipment = _lines(raw.get("equipment") or [])
+    # An app from before serial numbers sends none: what is known about the equipment it kept stays.
+    given = raw["equipment_info"] if isinstance(raw.get("equipment_info"), dict) else load()["equipment_info"]
+    info = {}
+    for name in equipment:
+        one = given.get(name) if isinstance(given.get(name), dict) else {}
+        due = str(one.get("cal_due") or "").strip()
+        if due:
+            date.fromisoformat(due)             # ValueError when it is not a date
+        if due or str(one.get("serial") or "").strip():
+            info[name] = {"serial": str(one.get("serial") or "").strip()[:60], "cal_due": due}
+    return {"author": str(raw.get("author") or "").strip()[:80], "equipment": equipment, "equipment_info": info,
             "emergency": _lines(raw.get("emergency") or []), "safety": topics}
 
 
@@ -140,3 +153,37 @@ def topics_for(action: dict, setup: dict) -> list:
     if action.get("trackers"):
         marks.add("trackers")
     return [t for t in setup["safety"] if not t["for"] or marks & set(t["for"])]
+
+
+def window(action: dict):
+    """(start, end) of the time planned work holds its equipment: to its end, or to the end of the day it starts.
+    None for work without a time, and for finished work."""
+    start = action.get("start")
+    if not start or action.get("done_at"):
+        return None
+    return start, action.get("end") or start[:10] + "T23:59"
+
+
+def bookings(actions: list) -> dict:
+    """By equipment name, the planned work that holds it, soonest first."""
+    held: dict = {}
+    for a in sorted((a for a in actions if window(a)), key=lambda a: a["start"]):
+        start, end = window(a)
+        for tool in a.get("tools") or []:
+            held.setdefault(tool, []).append({"id": a.get("id"), "title": a.get("title"), "start": start, "end": end,
+                                              "who": a.get("assignee_name")})
+    return held
+
+
+def clash(tools: list, start, end, actions: list):
+    """Why this equipment cannot be taken for start..end: the first booking that overlaps, in words. None when free."""
+    mine = window({"start": start, "end": end})
+    if not mine:
+        return None
+    held = bookings(actions)
+    for tool in tools:
+        for b in held.get(tool, []):
+            if mine[0] < b["end"] and b["start"] < mine[1]:
+                span = " to ".join(datetime.fromisoformat(v).strftime("%d/%m %H:%M") for v in (b["start"], b["end"]))
+                return f"{tool} is booked {span} for \"{b['title']}\""
+    return None
