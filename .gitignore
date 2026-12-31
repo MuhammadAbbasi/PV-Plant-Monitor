@@ -273,3 +273,5 @@ db/contract_*.json
 db/report_template_*.docx
 pylibs/
 db/work_setup.json
+db/planned_actions.json
+db/plant_live_last.json
