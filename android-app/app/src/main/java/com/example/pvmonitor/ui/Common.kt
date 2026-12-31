@@ -137,12 +137,12 @@ private val DarkColors = darkColorScheme(
     secondary = Color(0xFFB9CCBC), onSecondary = Color(0xFF243528),
     secondaryContainer = Color(0xFF2C4534), onSecondaryContainer = Color(0xFFD5E8D8),
     tertiary = Color(0xFFF28CC8), onTertiary = Color(0xFF5A0E40),
-    background = Color(0xFF0C1410), onBackground = Color(0xFFE6ECE7),
-    surface = Color(0xFF0C1410), onSurface = Color(0xFFE6ECE7),
-    surfaceVariant = Color(0xFF36423A), onSurfaceVariant = Color(0xFFC3CEC6),
+    background = Color(0xFF0A1F14), onBackground = Color(0xFFE9F1EB),
+    surface = Color(0xFF0A1F14), onSurface = Color(0xFFE9F1EB),
+    surfaceVariant = Color(0xFF30453A), onSurfaceVariant = Color(0xFFC8D6CC),
     surfaceTint = Color(0xFF8EDBA6),
-    surfaceContainerLowest = Color(0xFF070D0A), surfaceContainerLow = Color(0xFF151F19),
-    surfaceContainer = Color(0xFF131C17), surfaceContainerHigh = Color(0xFF202C25), surfaceContainerHighest = Color(0xFF2D3A32),
+    surfaceContainerLowest = Color(0xFF06140D), surfaceContainerLow = Color(0xFF12281C),
+    surfaceContainer = Color(0xFF10251A), surfaceContainerHigh = Color(0xFF1B3426), surfaceContainerHighest = Color(0xFF274334),
     outline = Color(0xFF89958C), outlineVariant = Color(0xFF3D4A41),
 )
 
@@ -202,7 +202,7 @@ fun Modifier.ambient(): Modifier {
     val dark = isSystemInDarkTheme()
     val base = MaterialTheme.colorScheme.background
     // green, teal, a touch of sunlit olive: muted, and faint enough that text on a card keeps well over 4.5:1
-    val pools = if (dark) listOf(Color(0x4D2F9E5B), Color(0x331F8A8A), Color(0x2E7FA83A))
+    val pools = if (dark) listOf(Color(0x732FB36A), Color(0x521FA0A0), Color(0x47A8C23A))
     else listOf(Color(0x3D8FD9A8), Color(0x2E8FD0D0), Color(0x2ECFE39A))
     return drawBehind {
         drawRect(base)
