@@ -1,8 +1,13 @@
 package com.example.pvmonitor.ui
 
+import android.content.ActivityNotFoundException
 import android.content.ClipData
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -231,9 +236,36 @@ internal fun ReportLines(report: WorkReport) {
 internal suspend fun openReport(context: Context, api: Api, work: PlannedAction): Boolean =
     openDoc(context, api.report(work.id), "${work.doneAt.orEmpty().take(10)} ${plantName(work.plant)} report.docx".trim(), "Report")
 
-/** The safety sheet of work still to do, to read or to send to who does it. */
-internal suspend fun openSafety(context: Context, api: Api, work: PlannedAction): Boolean =
-    openDoc(context, api.safety(work.id), "${(work.start ?: work.createdAt).orEmpty().take(10)} ${plantName(work.plant)} safety sheet.docx".trim(), "Safety sheet")
+/**
+ * The safety sheet of work still to do: the PDF is saved in Downloads/GET and opened at once.
+ * Answers what to tell the person when that did not go well, nothing when it did.
+ */
+internal suspend fun openSafety(context: Context, api: Api, work: PlannedAction): String? {
+    val data = api.safety(work.id) ?: return "The safety sheet could not be downloaded"
+    val name = "${(work.start ?: work.createdAt).orEmpty().take(10)} ${plantName(work.plant)} ${work.title}".trim()
+        .replace(Regex("[\\\\/:*?\"<>|]"), " ").take(80) + " - safety sheet.pdf"
+    val uri = withContext(Dispatchers.IO) {
+        if (Build.VERSION.SDK_INT >= 29) {
+            val entry = ContentValues().apply {
+                put(MediaStore.Downloads.DISPLAY_NAME, name)
+                put(MediaStore.Downloads.MIME_TYPE, "application/pdf")
+                put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/GET")
+            }
+            context.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, entry)
+                ?.also { saved -> context.contentResolver.openOutputStream(saved)?.use { it.write(data) } }
+        } else {
+            // ponytail: before Android 10 the Downloads folder needs a storage permission; there the sheet is only opened, from the app's own folder
+            val file = File(context.cacheDir, "reports").apply { mkdirs() }.resolve(name).also { it.writeBytes(data) }
+            FileProvider.getUriForFile(context, "${context.packageName}.files", file)
+        }
+    } ?: return "The safety sheet could not be saved"
+    return try {
+        context.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/pdf").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+        null
+    } catch (e: ActivityNotFoundException) {
+        "Saved in Downloads/GET. No app on this phone opens PDF files."
+    }
+}
 
 private suspend fun openDoc(context: Context, data: ByteArray?, name: String, title: String): Boolean {
     data ?: return false

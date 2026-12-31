@@ -337,7 +337,7 @@ private fun PlannedRow(
     val scope = rememberCoroutineScope()
     var assigning by remember { mutableStateOf(false) }
     var closing by remember { mutableStateOf(false) }
-    var reportState by remember { mutableStateOf("") }      // "", loading, failed
+    var reportState by remember { mutableStateOf("") }      // "", loading, failed, or what went wrong with the safety sheet
     if (closing) CloseDialog(work, tasks, onDismiss = { closing = false }) { report ->
         closing = false
         act { api.closeAction(work.id, report) }
@@ -388,7 +388,8 @@ private fun PlannedRow(
             val who = work.assigneeName ?: work.assignee
             if (who != null || canPlan) Text(who?.let { "Assigned to $it" } ?: "Not assigned", Modifier.padding(top = 4.dp), style = small, color = quiet)
             if (expanded) work.report?.let { ReportLines(it) }
-            if (reportState == "failed") Text("The document could not be downloaded", style = small, color = MaterialTheme.colorScheme.error)
+            if (reportState == "failed") Text("The report could not be downloaded", style = small, color = MaterialTheme.colorScheme.error)
+            else if (reportState.isNotEmpty() && reportState != "loading") Text(reportState, style = small, color = MaterialTheme.colorScheme.error)
             if (expanded) {
                 TaskThread(work, api, act)
             } else if (work.comments.isNotEmpty()) {
@@ -407,7 +408,7 @@ private fun PlannedRow(
                 // Rules, protective equipment, tools and the checklist of this work, to send to who does it.
                 if (work.doneAt == null) TextButton(enabled = reportState != "loading", onClick = {
                     reportState = "loading"
-                    scope.launch { reportState = if (openSafety(context, api, work)) "" else "failed" }
+                    scope.launch { reportState = openSafety(context, api, work).orEmpty() }
                 }) { Text(if (reportState == "loading") "Preparing" else "Safety sheet") }
                 if (canPlan && expanded) Box {
                     TextButton(onClick = { assigning = true }) { Text("Assign") }

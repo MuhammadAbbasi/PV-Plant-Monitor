@@ -162,7 +162,7 @@ class Api(private val session: Session) {
     /** The Word report of finished work, or null when it cannot be had now. */
     suspend fun report(id: String): ByteArray? = bytes("actions/report", "id" to id)
 
-    /** The safety sheet of planned work as a Word file: rules, protective equipment, tools and the checklist of its tasks. */
+    /** The safety sheet of planned work as a PDF: rules, protective equipment, tools and the checklist of its tasks. */
     suspend fun safety(id: String): ByteArray? = bytes("actions/safety", "id" to id)
 
     suspend fun setup(): ApiResult<WorkSetup> = call("api/mobile/setup", WorkSetup.serializer())
