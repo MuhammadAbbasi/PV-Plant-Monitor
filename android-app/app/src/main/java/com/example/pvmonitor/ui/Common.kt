@@ -337,8 +337,8 @@ fun ScreenList(
 
 @Composable
 fun cardColors() = CardDefaults.cardColors(
-    // glass: a thin white film over the backdrop in the dark, frosted white in the light
-    containerColor = Color.White.copy(alpha = if (isSystemInDarkTheme()) 0.10f else 0.72f),
+    // solid and neutral: the same colour on every card, wherever it sits on the backdrop
+    containerColor = if (isSystemInDarkTheme()) Color(0xFF1E2421) else Color.White,
     contentColor = MaterialTheme.colorScheme.onSurface,
 )
 
