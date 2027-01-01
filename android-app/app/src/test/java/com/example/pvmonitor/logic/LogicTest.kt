@@ -168,8 +168,9 @@ class LogicTest {
         val xs = (1..12).map { limit.copy(id = "PL_$it", inverter = "TX3-INV%02d".format(it)) } +
             limit.copy(id = "other", inverter = "TX1-INV01", message = "99% invece di 87.6%") +
             List(2) { limit.copy(inverter = null) } // nothing to tell them apart by: never merged
-        val groups = groupAlerts(xs)
+        val groups = groupAlerts(xs.mapIndexed { i, a -> if (i < 12) a.copy(tripTime = "2027-01-01T08:%02d:00".format(12 - i)) else a })   // noticed at different times
         assertEquals(listOf(12, 1, 1, 1), groups.map { it.size })
+        assertEquals("TX3-INV12", groups[0].first().inverter)   // the oldest leads: the card says "since" that time
         assertEquals("TX3-INV01 – TX3-INV12", inverterRanges(groups[0].mapNotNull { it.inverter }))
         assertEquals("A1, A2, A4 – A6, B", inverterRanges(listOf("B", "A5", "A1", "A2", "A4", "A6", "A1")))
     }

@@ -14,8 +14,8 @@ android {
         applicationId = "com.example.pvmonitor"
         minSdk = 26
         targetSdk = 35
-        versionCode = 35
-        versionName = "1.15.5"
+        versionCode = 36
+        versionName = "1.15.6"
     }
     // Keystore and passwords live outside the repo; see README.md. Without them the release APK is unsigned.
     val ksPath = System.getenv("GET_KS_PATH")

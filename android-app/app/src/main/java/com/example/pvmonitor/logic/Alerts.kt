@@ -34,10 +34,13 @@ fun dedupeAlerts(response: AlertsResponse): AlertsResponse {
     return response.copy(active = active, history = response.history.distinctBy(::identity).filterNot { identity(it) in open })
 }
 
-/** Alerts that say the same thing about several inverters become one row; order of first appearance is kept. */
+/**
+ * Alerts that say the same thing about several inverters become one row, also when they began at different times
+ * (a cabin's inverters are noticed one after the other); order of first appearance is kept, oldest first inside a row.
+ */
 fun groupAlerts(alerts: List<Alert>): List<List<Alert>> =
-    alerts.groupBy { listOf(it.plant, it.origin, it.type, it.severity, it.tripTime, it.recoveryTime, it.message, it.inverter == null) }
-        .values.flatMap { same -> if (same.first().inverter != null) listOf(same) else same.map(::listOf) }
+    alerts.groupBy { listOf(it.plant, it.origin, it.type, it.severity, it.recoveryTime == null, it.message, it.inverter == null) }
+        .values.flatMap { same -> if (same.first().inverter != null) listOf(same.sortedBy { it.tripTime.orEmpty() }) else same.map(::listOf) }
 
 /** One line per alert of a merged card, oldest first: "TX1-INV04 · 08:12 · what it says". */
 fun alertLines(alerts: List<Alert>): List<String> = alerts.sortedBy { it.tripTime.orEmpty() }.map { a ->
