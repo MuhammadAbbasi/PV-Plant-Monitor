@@ -166,8 +166,10 @@ def build_messages(plant: str, new: list[dict], recovered: list[dict], group_ove
     return out
 
 
-def power_limit_message(alert: dict) -> dict | None:
-    """Message for one power-limit alert from the logger PC; None for reminders and unknown shapes."""
+def power_limit_message(alert: dict, problems: list | None = None) -> dict | None:
+    """Message for one power-limit alert from the logger PC; None for reminders and unknown shapes.
+    [problems]: what is open right now. Alerts of one cabin and kind share an id, so the phone keeps ONE
+    notification for them, replaced by each new message with every inverter that is open."""
     kind = alert.get("type")
     if kind == "reminder":
         return None
@@ -180,8 +182,17 @@ def power_limit_message(alert: dict) -> dict | None:
     body = html.unescape(re.sub(r"<[^>]+>", "", str(alert.get("text") or "")))
     # ponytail: id parsed from the text (the logger PC sends no id); no match -> "" and the app keys on title+body
     m = re.search(r"TX\d+(?:-INV\d+)?", body)
-    alert_id = f"PL_{m.group(0)}_{alert.get('kind') or 'limit'}" if m else ""
-    return _message(kind, "plant1", "power_limit", alert_id, f"{PLANTS['plant1']} · Power limit", body)
+    if not m:
+        return _message(kind, "plant1", "power_limit", "", f"{PLANTS['plant1']} · Power limit", body)
+    what, tx = alert.get("kind") or "limit", m.group(0).split("-")[0]
+    once = f"PL_{m.group(0)}_{what}"                 # this very message: not sent twice
+    same = [p for p in problems or [] if isinstance(p, dict) and p.get("tx") == tx and p.get("kind") == what]
+    if len(same) > 1 or (same and kind == "recovered"):     # one recovered, others still open: the notification stays
+        once += f":{len(same)}"
+        kind = "critical"
+        body = f"{tx}: {len(same)} inverters · {same[0].get('detail') or ''}\n" + ", ".join(sorted(str(p.get("id")) for p in same))
+    message = _message(kind, "plant1", "power_limit", f"PL_{tx}_{what}", f"{PLANTS['plant1']} · Power limit", body)
+    return {**message, "_once": once}
 
 
 def _warn_once(reason: str) -> None:
@@ -250,7 +261,9 @@ def _deliver(data: dict) -> bool:
 def _relay(data: dict) -> None:
     """Nothing re-sends a power-limit alert later, so retry here. Later messages wait: order is kept.
     ponytail: in memory only, a restart of the receiver while waiting loses the message."""
-    plant, kind, alert_id = data["plant"], data["kind"], data["alert_id"]
+    data = dict(data)
+    plant, kind = data["plant"], data["kind"]
+    alert_id = data.pop("_once", data["alert_id"])      # the phone's id is the cabin's; this one tells messages apart
     if alert_id and alert_id in _announced(plant, kind, time.time()):
         return                                  # the same problem again within QUIET_S: already known
     for delay in RELAY_DELAYS:
@@ -416,10 +429,10 @@ def announce_planned() -> None:
         logger.warning("[PUSH] planned work announce failed: %s", type(e).__name__)
 
 
-def relay_power_limit(alert: dict, wait: bool = False) -> Future | None:
+def relay_power_limit(alert: dict, wait: bool = False, problems: list | None = None) -> Future | None:
     """Queue one power-limit alert. Never raises; sends in the background so Telegram is not delayed."""
     try:
-        message = power_limit_message(alert)
+        message = power_limit_message(alert, problems)
         if not message:
             return None
         future = _relay_pool.submit(_relay, message)

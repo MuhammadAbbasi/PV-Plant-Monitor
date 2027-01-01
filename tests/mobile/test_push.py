@@ -62,7 +62,24 @@ def test_power_limit_message():
     a = power_limit_message({"level": "critical", "type": "problem", "text": "<b>TX3-INV02</b> sotto il limite"})
     b = power_limit_message({"level": "ok", "type": "resolved", "text": "TX3-INV02 (dalle 07:50)"})
     c = power_limit_message({"level": "critical", "type": "problem", "text": "TX1-INV05 sotto il limite"})
-    assert a["alert_id"] == b["alert_id"] == "PL_TX3-INV02_limit" != c["alert_id"]   # recovery replaces only its own alert
+    assert a["alert_id"] == b["alert_id"] == "PL_TX3_limit" != c["alert_id"]   # recovery replaces only its own cabin's alert
+
+
+def test_power_limit_one_notification_per_cabin():
+    def p(n): return {"tx": "TX3", "kind": "limit", "id": f"TX3-INV{n:02d}", "detail": "100.0% invece di 87.6%"}
+    with Rig() as r:
+        for first, opened in ((1, 4), (5, 9), (10, 12)):          # the cabin's inverters are noticed in three groups
+            push.relay_power_limit({"level": "critical", "type": "problem", "kind": "limit", "text": f"TX3-INV{first:02d} ..."},
+                                   wait=True, problems=[p(n) for n in range(1, opened + 1)])
+        assert r.sent == [("critical", "PL_TX3_limit")] * 3       # same id: the phone replaces the notification
+        m = power_limit_message({"level": "critical", "type": "problem", "kind": "limit", "text": "TX3-INV10 ..."}, [p(n) for n in range(1, 13)])
+        assert m["body"].startswith("TX3: 12 inverters") and "TX3-INV12" in m["body"]
+        # one of them recovers while eleven stay open: the notification is updated, not turned into "recovered"
+        push.relay_power_limit({"level": "ok", "type": "resolved", "kind": "limit", "text": "TX3-INV02 risolto"}, wait=True,
+                               problems=[p(n) for n in range(1, 13) if n != 2])
+        assert r.sent[-1] == ("critical", "PL_TX3_limit")
+        push.relay_power_limit({"level": "ok", "type": "resolved", "kind": "limit", "text": "TX3: tutti risolti"}, wait=True, problems=[])
+        assert r.sent[-1] == ("recovered", "PL_TX3_limit")
 
 
 def test_sync_never_raises_without_firebase():

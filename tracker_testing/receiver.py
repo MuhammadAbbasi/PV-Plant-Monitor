@@ -601,7 +601,7 @@ def handle_power_limit(payload):
             continue
         try:
             import push                              # repo root is already on sys.path (top of file)
-            push.relay_power_limit(a)
+            push.relay_power_limit(a, problems=payload.get("problems"))
         except Exception as e:
             logging.warning(f"[PUSH] skipped: {e}")
         markup = None
