@@ -1524,7 +1524,18 @@ def _refetch_status(pid: str) -> dict:
         _refetch_seen[pid] = synced, extracting
         LIVE_CACHE.clear()
         TODAY_CACHE.clear()
-    return {"is_extracting": extracting, "last_sync": synced}
+    return {"is_extracting": extracting, "last_sync": synced, "step": _try(f"{pid} step", None, lambda: _refetch_step(pid, busy)) if extracting else None}
+
+
+def _refetch_step(pid: str, busy: Path) -> str:
+    """What the running extraction is doing, in a few words for the phone."""
+    if pid != "plant1":
+        return "Reading the portal"
+    from db.db_manager import get_extraction_status
+    began = datetime.fromtimestamp(busy.stat().st_mtime) - timedelta(seconds=5)
+    saved = sum(1 for s in get_extraction_status(_today()).values()
+                if s["status"] == "success" and s["timestamp"] and datetime.fromisoformat(str(s["timestamp"])) >= began)
+    return f"Downloading from VCOM · {saved} reports saved" if saved else "Logging in to VCOM"
 
 
 @router.get("/refetch")
@@ -1546,7 +1557,7 @@ def _reads() -> dict:
     newest = {}
     for c in state["commands"]:                 # newest first
         newest.setdefault(c["action"], {k: c[k] for k in ("status", "message", "updated")})
-    return {"agent_online": online, **{source: newest.get(action) for source, action in READS.items()}}
+    return {"agent_online": online, "agent_seen": agent.get("received"), **{source: newest.get(action) for source, action in READS.items()}}
 
 
 @router.get("/read")

@@ -1,6 +1,12 @@
 package com.example.pvmonitor.ui
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.relocation.BringIntoViewRequester
@@ -20,6 +26,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import com.example.pvmonitor.data.PlantReads
 import com.example.pvmonitor.logic.READ_PENDING
+import com.example.pvmonitor.logic.clock
 import com.example.pvmonitor.logic.readStatusText
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -81,7 +88,7 @@ class Refetch : ViewModel() {
         if (running) return // set before anything suspends: a double tap cannot send two POSTs
         running = true
         reveal = true
-        message = "Starting…"
+        message = "Connecting with the server"
         viewModelScope.launch {
             val tapped = plantNow().withNano(0)
             when (val r = api.refetch(plant)) {
@@ -117,7 +124,7 @@ class Refetch : ViewModel() {
                 is ApiResult.Ok -> if (refetchFinished(r.value.isExtracting, r.value.lastSync, since)) {
                     finished++
                     return stop(if (since == null) "Read finished" else "New data received")
-                }
+                } else r.value.step?.let { message = it }     // the step the server is on
                 ApiResult.Unauthorized -> {
                     stop(null)
                     return onUnauthorized()
@@ -163,12 +170,7 @@ internal fun FetchNewData(fetch: Refetch, api: Api, plant: String) {
             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
         ) { Text(if (plant == "plant1") "Read VCOM now" else "Read new data") }
         if (fetch.running) LinearProgressIndicator(Modifier.fillMaxWidth())
-        fetch.message?.let {
-            Text(
-                it, Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-                style = MaterialTheme.typography.bodyMedium,
-            )
-        }
+        fetch.message?.let { StepText(it, fetch.running, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, MaterialTheme.typography.bodyMedium) }
         if (plant == "plant1") {
             // Trackers and Logger4000 arrive by themselves: their manual reads stay folded away.
             var more by rememberSaveable { mutableStateOf(false) }
@@ -179,6 +181,21 @@ internal fun FetchNewData(fetch: Refetch, api: Api, plant: String) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { PlantPcReads(api, reveal = { fetch.reveal = true }) { fetch.finished++ } }
             }
         }
+    }
+}
+
+/** The step a read is on: a new step rolls up from below, and dots move after it while the read is [working]. */
+@Composable
+internal fun StepText(
+    text: String, working: Boolean, modifier: Modifier = Modifier,
+    style: androidx.compose.ui.text.TextStyle = MaterialTheme.typography.bodySmall, color: androidx.compose.ui.graphics.Color = androidx.compose.ui.graphics.Color.Unspecified,
+) {
+    var dots by remember { mutableIntStateOf(0) }
+    LaunchedEffect(working) { while (working) { delay(400); dots = (dots + 1) % 4 } }
+    AnimatedContent(text, modifier, transitionSpec = {
+        (slideInVertically { it } + fadeIn()) togetherWith (slideOutVertically { -it } + fadeOut())
+    }, label = "step") { shown ->
+        Text(shown.trimEnd('…', '.') + if (working) " " + ".".repeat(dots) else "", style = style, color = color, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -226,8 +243,10 @@ internal fun PlantPcReads(
 
     val state = reads
     if (state != null && !state.agentOnline) {
-        Text("Plant PC not answering.",
-            color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
+        // the scheduled readings come from other programs on that PC: only "Read now" needs this service
+        Text("SCADA PC command service offline" + (clock(state.agentSeen)?.let { " since $it" } ?: "") +
+            ". Scheduled readings still arrive; Read now cannot reach it.",
+            color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
     }
     // One row per source: its name, how the last read went, and the button to read again.
     PlainCard(Modifier.semantics { liveRegion = LiveRegionMode.Polite }, spacing = 4.dp) {
@@ -235,10 +254,9 @@ internal fun PlantPcReads(
             val read = if (source == "tracker") state?.tracker else state?.logger
             Column(Modifier.weight(1f)) {
                 Text(name, style = MaterialTheme.typography.titleSmall)
-                Text(
-                    readStatusText(read?.status, read?.message, read?.updated) ?: "Not read from here yet",
+                StepText(
+                    readStatusText(read?.status, read?.message, read?.updated) ?: "Not read from here yet", read?.status in READ_PENDING,
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
             }
             OutlinedButton(

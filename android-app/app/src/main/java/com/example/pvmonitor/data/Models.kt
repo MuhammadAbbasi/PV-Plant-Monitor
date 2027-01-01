@@ -332,6 +332,8 @@ data class RefetchStart(
 data class RefetchStatus(
     @SerialName("is_extracting") val isExtracting: Boolean = false,
     @SerialName("last_sync") val lastSync: String? = null,
+    /** What the extraction is doing right now; null from an older server or when nothing runs. */
+    val step: String? = null,
     @SerialName("generated_at") val generatedAt: String? = null,
 )
 
@@ -346,6 +348,8 @@ data class ReadState(
 @Serializable
 data class PlantReads(
     @SerialName("agent_online") val agentOnline: Boolean = false,
+    /** When the plant PC's command service last reported; null from an older server. */
+    @SerialName("agent_seen") val agentSeen: String? = null,
     val tracker: ReadState? = null,
     val logger: ReadState? = null,
 )

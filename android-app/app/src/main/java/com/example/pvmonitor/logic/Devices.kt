@@ -135,12 +135,13 @@ val READ_PENDING = setOf("sent", "accepted", "running")
 fun readStatusText(status: String?, message: String?, updated: String?, today: LocalDate = plantToday()): String? {
     val detail = message?.takeIf { it.isNotBlank() }
     val text = when (status) {
-        "sent" -> "Sent to the plant PC…"
-        "accepted" -> "Received by the plant PC…"
-        "running" -> detail ?: "Running…"
+        // no dots here: the screen adds moving ones while a read is under way
+        "sent" -> "Connecting with SCADA PC"
+        "accepted" -> "SCADA PC received the request"
+        "running" -> detail?.trimEnd('.', '…', ' ') ?: "Working"
         "done" -> "Done"
         "failed", "rejected" -> "Failed" + (detail?.let { " · $it" } ?: "")
-        "expired" -> "No answer from the plant PC"
+        "expired" -> "No answer from the SCADA PC"
         else -> return null
     }
     val at = clock(updated, today)?.takeIf { status !in READ_PENDING }
